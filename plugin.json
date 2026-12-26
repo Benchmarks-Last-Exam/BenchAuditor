@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "benchauditor",
+  "version": "0.1.0",
+  "description": "Check AI benchmark tasks against grading rules and existing model runs.",
+  "author": { "name": "Benchmarks' Last Exam" },
+  "repository": "https://github.com/Benchmarks-Last-Exam/BenchAuditor",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "BenchAuditor",
+        "shortDescription": "Find scoring mistakes in AI benchmarks",
+        "developerName": "Benchmarks' Last Exam",
+        "category": "Developer Tools",
+        "defaultPrompt": [
+          "Audit this benchmark using the existing runs.",
+          "Review these grading rules offline using source files only."
+        ]
+      }
+    }
+  }
+}

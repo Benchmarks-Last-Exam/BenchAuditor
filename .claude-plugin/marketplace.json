@@ -1,0 +1,16 @@
+{
+  "name": "benchmarks-last-exam",
+  "owner": {
+    "name": "Benchmarks' Last Exam"
+  },
+  "metadata": {
+    "description": "Tools from Benchmarks’ Last Exam for reviewing AI benchmark tasks and grading rules."
+  },
+  "plugins": [
+    {
+      "name": "benchauditor",
+      "source": "./",
+      "description": "Check AI benchmark tasks against grading rules and existing model runs."
+    }
+  ]
+}

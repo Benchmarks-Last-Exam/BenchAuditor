@@ -1,0 +1,4 @@
+interface:
+  display_name: "BenchAuditor"
+  short_description: "Audit AI benchmark tasks, graders and existing runs"
+  default_prompt: "Use BenchAuditor to audit this benchmark and report evidence for each decision."

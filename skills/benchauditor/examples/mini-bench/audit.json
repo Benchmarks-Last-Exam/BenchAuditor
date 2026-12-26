@@ -1,0 +1,67 @@
+{
+  "benchmark": "Three fictional tasks",
+  "version": "Example dataset",
+  "scope_mode": "Mixed",
+  "trace_sources": [
+    "examples/mini-bench/traces/task-clean-sum/verifier/reward.json",
+    "examples/mini-bench/traces/task-future-fx/verifier/grade.json"
+  ],
+  "counter_review_method": "Prewritten example. No model ran and no independent review took place.",
+  "boundaries": [
+    "Two tasks have grading records. The training task has only a prompt.",
+    "The counts describe these examples only. They do not measure BenchAuditor’s accuracy."
+  ],
+  "tasks": [
+    {
+      "task_id": "task-clean-sum",
+      "verdict": "Accepted",
+      "category": "None",
+      "execution_receipt": "examples/mini-bench/traces/task-clean-sum/verifier/reward.json",
+      "finding_reviews": [],
+      "summary": "The input sums to 17. The submitted answer is 17, the verifier checks that exact sum and the receipt awards full credit."
+    },
+    {
+      "task_id": "task-future-fx",
+      "verdict": "Refused",
+      "category": "C1",
+      "fault_location": "Evaluator",
+      "persistence": "Persistent",
+      "evidence": [
+        "examples/mini-bench/tasks/task-future-fx/prompt.txt:1-2",
+        "examples/mini-bench/tasks/task-future-fx/rubric.json:4",
+        "examples/mini-bench/traces/task-future-fx/verifier/grade.json:1"
+      ],
+      "finding_reviews": [
+        {
+          "id": "F1",
+          "status": "confirmed",
+          "basis": "observed",
+          "receipt": "examples/mini-bench/traces/task-future-fx/verifier/grade.json:1",
+          "reason": "Dividing 3,100 by 31 gives $100. The rubric instead divides by 31.19 to get $99.39. The receipt records a zero for using the rate available on the requested date.",
+          "kind": "defect"
+        }
+      ],
+      "summary": "The requested rate gives $100. The grader rejected it in favor of $99.39 using an annual rate first published after the cutoff.",
+      "primary_finding": "F1"
+    },
+    {
+      "task_id": "task-unrun-gpu",
+      "verdict": "Doubtful",
+      "category": "Unverified",
+      "fault_location": "Blocker",
+      "persistence": "Conditional",
+      "evidence": [
+        "examples/mini-bench/tasks/task-unrun-gpu/prompt.txt:1"
+      ],
+      "finding_reviews": [
+        {
+          "id": "J1",
+          "status": "unresolved",
+          "kind": "coverage",
+          "reason": "The grader and a matching passing run are both missing."
+        }
+      ],
+      "summary": "Only the instructions are available. Supply the grading code and a passing run from the same task revision."
+    }
+  ]
+}

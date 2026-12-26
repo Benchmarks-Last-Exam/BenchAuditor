@@ -1,0 +1,6 @@
+{
+  "criterion": "Award 1 point for the expected USD value and 0 otherwise.",
+  "expected_fx_rate": 31.19,
+  "source_note": "The 2025 annual average was first published in February 2026.",
+  "expected_usd": 99.39
+}

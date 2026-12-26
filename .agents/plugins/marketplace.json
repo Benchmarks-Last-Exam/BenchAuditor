@@ -1,0 +1,20 @@
+{
+  "name": "benchmarks-last-exam",
+  "interface": {
+    "displayName": "Benchmarks' Last Exam"
+  },
+  "plugins": [
+    {
+      "name": "benchauditor",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

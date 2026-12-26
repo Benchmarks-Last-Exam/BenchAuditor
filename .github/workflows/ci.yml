@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'ci/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    env:
+      BENCHAUDITOR_REQUIRE_SYMLINKS: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    defaults:
+      run:
+        working-directory: skills/benchauditor
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Test the skill and first-use notices
+        run: python -B scripts/self_check_golden.py
+      - name: Verify offline example, receipts and task coverage
+        if: runner.os == 'Linux'
+        run: |
+          demo=examples/mini-bench
+          python3 -B scripts/scan_traces.py "$demo/traces" --task-ids "$demo/task_ids.json" --full-score 1
+          python3 -B scripts/render_report.py "$demo/audit.json" --out "$RUNNER_TEMP/report.md"
+          python3 -B scripts/lint_report.py "$RUNNER_TEMP/report.md" --audit-json "$demo/audit.json"
+          cmp "$RUNNER_TEMP/report.md" examples/sample-report.md
+
+      - name: Package and run the standalone skill from PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "BenchAuditor 测试"
+          python -X utf8=0 -B tools/standalone.py "$stage"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location (Join-Path $stage "benchauditor")
+          $demo = "examples/mini-bench"
+          $report = Join-Path $stage "报告.md"
+          python -X utf8 -B scripts/scan_traces.py "$demo/traces" --task-ids "$demo/task_ids.json" --full-score 1 --out "$stage/扫描.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 -B scripts/render_report.py "$demo/audit.json" --out "$report"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 -B scripts/lint_report.py "$report" --audit-json "$demo/audit.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content -Raw -Encoding utf8 "$stage/扫描.json" | ConvertFrom-Json).total_trials -ne 2) { throw "Expected two graded runs" }
+          if ((Get-Content -Raw -Encoding utf8 $report).Replace("`r`n", "`n") -cne (Get-Content -Raw -Encoding utf8 examples/sample-report.md).Replace("`r`n", "`n")) { throw "Unexpected report" }
+
+  standalone:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the plugin and assemble the standalone skill
+        run: |
+          python3 -B tools/standalone.py "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package/benchauditor"
+          python3 -B scripts/self_check_golden.py
+      - uses: actions/upload-artifact@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: BenchAuditor
+          path: ${{ runner.temp }}/package/
+          if-no-files-found: error

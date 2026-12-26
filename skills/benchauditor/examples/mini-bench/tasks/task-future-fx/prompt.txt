@@ -1,0 +1,2 @@
+Convert 3,100 local currency units to US dollars using only information available on April 7, 2025.
+The latest rate available that day was 31 local units per US dollar. Round to the nearest cent.

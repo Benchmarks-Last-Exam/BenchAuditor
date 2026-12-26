@@ -1,0 +1,1 @@
+{"submission_usd": 100.00, "passed": false, "reward": 0.0, "reason": "The answer used the April 7 rate of 31. The grader expected $99.39 using the 2025 average rate of 31.19 published in February 2026."}

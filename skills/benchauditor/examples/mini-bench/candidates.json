@@ -1,0 +1,15 @@
+{
+  "task-clean-sum": [],
+  "task-future-fx": [
+    {
+      "id": "F1",
+      "claim": "The rubric uses a rate unavailable on the date required by the task.",
+      "trace_check": "The recorded answer used the available rate and earned zero. The grader expected the later annual rate.",
+      "evidence": [
+        "examples/mini-bench/tasks/task-future-fx/rubric.json:3-4",
+        "examples/mini-bench/traces/task-future-fx/verifier/grade.json:1"
+      ]
+    }
+  ],
+  "task-unrun-gpu": []
+}
