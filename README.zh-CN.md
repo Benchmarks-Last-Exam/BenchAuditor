@@ -2,13 +2,14 @@
 
 <p align="center">
   <a href="README.md">English</a>&nbsp;·
+  <a href="#benchauditor-的审查方法">审查方法</a>&nbsp;·
   <a href="#快速上手">快速上手</a>&nbsp;·
-  <a href="skills/benchauditor/SKILL.md">SKILL.md</a>&nbsp;·
-  <a href="#审查流程">审查流程</a>&nbsp;·
-  <a href="#报告预览">报告预览</a>&nbsp;·
-  <a href="#离线试用">离线试用</a>&nbsp;·
-  <a href="#安装与更新">安装与更新</a>&nbsp;·
-  <a href="#常见问题">常见问题</a>
+  <a href="#审查流程">流&NoBreak;程</a>&nbsp;·
+  <a href="#报告预览">报&NoBreak;告</a>&nbsp;·
+  <a href="#离线试用">离&NoBreak;线&NoBreak;试&NoBreak;用</a>&nbsp;·
+  <a href="#安装与更新">安&NoBreak;装</a>&nbsp;·
+  <a href="#常见问题">FAQ</a>&nbsp;·
+  <a href="#研究背景">研&NoBreak;究&NoBreak;背&NoBreak;景</a>
 </p>
 
 ![Benchmarks’ Last Exam，审查分数背后的题目与评分规则](docs/cover-zh.webp)
@@ -16,13 +17,27 @@
 <p align="center">
   <a href="https://github.com/Benchmarks-Last-Exam/BenchAuditor/actions/workflows/ci.yml"><img src="docs/badges/ci.svg" alt="GitHub Actions 持续集成" height="26"></a>
   <a href="#离线试用"><img src="docs/badges/python.svg" alt="Python 3.10+" height="26"></a>
-  <a href="skills/benchauditor/"><img src="docs/badges/skills.svg" alt="查看 Skill 目录" height="26"></a>
+  <a href="skills/benchauditor/SKILL.md"><img src="docs/badges/skills.svg" alt="阅读 SKILL.md" height="26"></a>
   <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT 许可" height="26"></a>
 </p>
 
 **BenchAuditor 帮你核对 AI 评测的评分规则是否符合题目要求。** 这是 [Benchmarks’ Last Exam（BLE）](https://benchmarks-last-exam.com/zh/) 为评测开发者和使用者提供的开源 [Agent Skill](https://agentskills.io/home)。
 
-发布 Benchmark 前，可以用它检查参考答案和评分代码。对某个分数有疑问时，提供模型提交的内容和评分记录，就能追查分数是怎么来的。仅看源码或单次运行即可开审；如果同时提供多个模型族、包含通过与失败样本的轨迹，能更全面地检出隐藏评分要求，让结论更扎实。[审查报告](#报告预览)会逐题列出问题、证据和仍需核实的地方。
+有题目和评分代码就能开始审查。要追查某次得分，再提供模型当时的提交和评分记录。你可以在[示例报告](#报告预览)中查看每道题的判定依据。
+
+## BenchAuditor 的审查方法
+
+正确的解答为什么会丢分？漏掉关键步骤的提交，又是怎么拿到满分的？
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/method-zh-mobile.webp">
+  <img src="docs/method-zh.webp" alt="金色箭头从评分规则指向触发规则的提交，蓝色箭头从得分反查规则。复核者寻找反证，逐项确认问题、排除疑点或暂时存疑。" width="100%">
+</picture>
+
+1. **双向取证**　从可疑的评分规则查到具体提交，再从异常得分反查题目没写明的要求。
+2. **追踪得分**　对照同一次运行的最终提交和分项得分，查清哪些扣分被总分掩盖了。
+3. **寻找反证**　模型在提交前修正了错误吗？其他检查项已经扣过分了吗？这些证据可能推翻最初的判断。
+4. **列明依据**　区分已有记录证实的误判和仅凭源码就能证明的缺陷。疑点尚未查清时，说明还缺什么证据。
 
 ## 快速上手
 
@@ -89,7 +104,7 @@ examples/mini-bench/。
 
 准备好题目、参考答案和评分规则，别漏掉多道题共用的评分代码。选一段提示词，把路径换成你的实际路径。
 
-**已有运行记录**　请提供同一次运行中模型提交的内容和评分结果。
+**已有运行记录**　请将每份提交与同一次运行的评分记录配对。如果有多个模型的记录，可以同时提供通过和失败的样本，便于发现题目没写明的评分要求。
 
 ```text
 请使用 benchauditor。
@@ -154,7 +169,9 @@ sum-01,demo,17,1,true
 
 ![Hunter 核对题目和评分规则，再查阅运行记录。Judge 复核每个疑点。](docs/review-zh.webp)
 
-**Hunter** 对照题目和评分规则找出疑点，再查阅已有的提交记录。**Judge** 检查有没有其他解释，逐题给出结论。一个 Agent 也可以分两轮完成这两项工作。报告第 6 节会说明实际复核方式。
+**Hunter** 把每个疑点写成可核查的判断，说明哪条规则可能误判哪类提交、得分会怎样变化。**Judge** 回到原始材料逐项寻找反证，并检查初审有没有遗漏。
+
+如果编程助手支持子 Agent，复核会交给另一个 Agent 在新会话中独立完成。否则，同一个 Agent 会分两轮完成审查。报告第 6 节会说明实际复核方式。
 
 <details>
 <summary>五类缺陷和对应的证据</summary>
@@ -183,7 +200,7 @@ sum-01,demo,17,1,true
 | [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU 训练](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> 缺少评分器和通过记录，暂时无法核实评分是否可靠。 |
 | [![Accepted](docs/badges/accepted.svg)](skills/benchauditor/examples/sample-report.md#accepted) &nbsp; **[整数求和](skills/benchauditor/examples/mini-bench/tasks/task-clean-sum/input.txt)** <br> 模型提交了 **17**。输入之和确实是 17，[评分记录](skills/benchauditor/examples/mini-bench/traces/task-clean-sum/verifier/reward.json)也确认通过。 |
 
-结论针对**题目本身**。即使模型答错了，题目也可能完全合理。确认存在影响评分的缺陷时，判为 **Refused**。只有核实了同一版本的通过记录，且没有实质疑点，才能判为 **Accepted**。如果只是缺少证据，报告会标为 **Doubtful / Unverified**。
+[方法图](#benchauditor-的审查方法)中的三种结果针对单个疑点，报告里的最终判定针对**整道题**。即使模型答错了，题目也可能完全合理。确认存在影响评分的缺陷时，判为 **Refused**。只有核实了同一版本的通过记录，且没有实质疑点，才能判为 **Accepted**。如果只是缺少证据，报告会标为 **Doubtful / Unverified**。
 
 [完整示例报告](skills/benchauditor/examples/sample-report.md) · [结构化结论](skills/benchauditor/examples/mini-bench/audit.json) · [原始文件](skills/benchauditor/examples/mini-bench/)
 
@@ -382,6 +399,12 @@ $skill-installer install https://github.com/Benchmarks-Last-Exam/BenchAuditor/tr
 先看助手回复中的路径。每次审查都会新建 `benchauditor-results/` 目录，重名时会加上编号。审查当前目录时，结果保存在上一级目录下。[Python 演示](#离线试用)会在终端打印临时目录的路径。
 
 </details>
+
+## 研究背景
+
+[Benchmarks’ Last Exam 研究团队](https://benchmarks-last-exam.com/zh/benchmarks/)会选取部分疑点开展受控实验。在评分规则不变的情况下，团队检验等价解法能否得到相同的分数，以及评分器能否识别关键错误并扣分。
+
+对于交互式任务，团队还会重放已有轨迹，比较改动某一步操作前后的得分。BenchAuditor 负责核查已有材料，受控实验和轨迹重放由研究团队另行开展。
 
 ## 参与贡献
 

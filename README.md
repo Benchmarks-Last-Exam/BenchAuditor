@@ -2,13 +2,14 @@
 
 <p align="center">
   <a href="README.zh-CN.md">简体中文</a>&nbsp;·
+  <a href="#how-benchauditor-finds-errors">Method</a>&nbsp;·
   <a href="#quick-start">Quick&nbsp;start</a>&nbsp;·
-  <a href="skills/benchauditor/SKILL.md">SKILL.md</a>&nbsp;·
   <a href="#how-a-review-works">Workflow</a>&nbsp;·
   <a href="#report-preview">Report</a>&nbsp;·
   <a href="#offline-demo">Demo</a>&nbsp;·
   <a href="#installation-and-updates">Install</a>&nbsp;·
-  <a href="#faq">FAQ</a>
+  <a href="#faq">FAQ</a>&nbsp;·
+  <a href="#research-background">Research</a>
 </p>
 
 ![Benchmarks’ Last Exam. Audit the tasks behind the scores.](docs/cover-en.webp)
@@ -16,13 +17,27 @@
 <p align="center">
   <a href="https://github.com/Benchmarks-Last-Exam/BenchAuditor/actions/workflows/ci.yml"><img src="docs/badges/ci.svg" alt="CI on GitHub Actions" height="26"></a>
   <a href="#offline-demo"><img src="docs/badges/python.svg" alt="Python 3.10+" height="26"></a>
-  <a href="skills/benchauditor/"><img src="docs/badges/skills.svg" alt="Browse the skill folder" height="26"></a>
+  <a href="skills/benchauditor/SKILL.md"><img src="docs/badges/skills.svg" alt="Read SKILL.md" height="26"></a>
   <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT license" height="26"></a>
 </p>
 
 **BenchAuditor checks whether an AI benchmark scores what it asks models to do.** It’s an open-source [Agent Skill](https://agentskills.io/home) from [Benchmarks’ Last Exam (BLE)](https://benchmarks-last-exam.com/) for people who build or use AI evaluations.
 
-Before you publish, compare the tasks with the answer keys and graders. To investigate a disputed score, add the model’s submission and the grading record. Source-only and single-run audits work out of the box; supplying traces from multiple models — including both passing and failing runs — catches more hidden scoring requirements and yields stronger verdicts. The [report](#report-preview) gives a verdict for each task, cites the evidence and flags any gaps.
+Start with the task files and grading code. Add a model’s submission and its grading record to investigate a particular score. The [sample report](#report-preview) shows the evidence behind each verdict.
+
+## How BenchAuditor finds errors
+
+Why did a correct answer lose points? How did a submission earn full credit while skipping a required step?
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/method-en-mobile.webp">
+  <img src="docs/method-en.webp" alt="A gold arrow leads from grading rules to affected runs. A blue arrow traces scores back to the rules. The reviewer tests other explanations and marks each finding as confirmed, dismissed or unresolved." width="100%">
+</picture>
+
+1. **Follow the evidence both ways.** Find submissions that triggered a questionable rule. Work backward from unexpected scores to uncover hidden requirements.
+2. **Trace the score.** Match the final submission to the score breakdown from the same run. Look at individual checks to see what the overall score hides.
+3. **Look for counterevidence.** Did the solver correct the mistake before submitting? Did another check catch it? Either can rule out a suspected grading error.
+4. **Show what the evidence supports.** Distinguish a misgraded submission from a defect the code alone proves. If a question remains open, name the missing evidence.
 
 ## Quick start
 
@@ -90,7 +105,7 @@ Check that the report covers **3 tasks** and accounts for **2 grading records**.
 
 Give the agent the task instructions, answer keys and grading rules, including any shared scoring code. Replace the paths below with yours.
 
-**With past runs** · Include the submitted work and its grading record from the same attempt.
+**With past runs** · Pair each submission with its own grading record. If available, include passing and failing runs from different models to help uncover unstated requirements.
 
 ```text
 Use the benchauditor skill.
@@ -157,7 +172,9 @@ When using the scanner directly, set `--full-score` only for a known maximum. Se
 
 ![The Hunter compares tasks and grading rules, then checks existing runs. The Judge reviews each finding.](docs/review-en.webp)
 
-The **Hunter** compares each task with its grader, then checks the suspected errors against any available submissions. The **Judge** tests other explanations before deciding each verdict. An agent working alone can perform both roles. Section 6 of the report records how the review was conducted.
+The **Hunter** makes each concern testable by identifying the rule, the submissions it might affect and the expected change in score. The **Judge** checks the original evidence, challenges each finding and looks for anything the Hunter missed.
+
+When the host supports subagents, a separate Judge reviews the evidence in a fresh session. Otherwise, one agent performs both passes. Section 6 of the report records which approach was used.
 
 <details>
 <summary>Five kinds of defects and the evidence behind them</summary>
@@ -186,7 +203,7 @@ Start with the **revision, task count and evidence** in sections 1–2 of `audit
 | [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU training](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> The grader and a passing run are missing. The reviewer can’t verify that the task is scored correctly. |
 | [![Accepted](docs/badges/accepted.svg)](skills/benchauditor/examples/sample-report.md#accepted) &nbsp; **[Integer sum](skills/benchauditor/examples/mini-bench/tasks/task-clean-sum/input.txt)** <br> The submission was **17**. The values add up to 17 and the [receipt](skills/benchauditor/examples/mini-bench/traces/task-clean-sum/verifier/reward.json) confirms a pass. |
 
-Verdicts apply to **tasks**. A model can fail a sound task. A confirmed scoring defect warrants **Refused**. **Accepted** requires a verified passing run for that revision and no material concerns. If missing evidence is the only obstacle, the verdict is **Doubtful / Unverified**.
+The [method diagram](#how-benchauditor-finds-errors) shows how each finding is resolved. Verdicts apply to **tasks**. A model can fail a sound task. A confirmed scoring defect warrants **Refused**. **Accepted** requires a verified passing run for that revision and no material concerns. If missing evidence is the only obstacle, the verdict is **Doubtful / Unverified**.
 
 [Full report](skills/benchauditor/examples/sample-report.md) · [Structured findings](skills/benchauditor/examples/mini-bench/audit.json) · [Review the original files](skills/benchauditor/examples/mini-bench/)
 
@@ -385,6 +402,12 @@ Use the source-only prompt. To resolve a missing-evidence verdict, add the grade
 Follow the path in your agent’s reply. Each review gets a fresh `benchauditor-results/` folder, numbered if needed. When reviewing the current directory, the agent saves results beside it. The [Python demo](#offline-demo) prints a temporary path instead.
 
 </details>
+
+## Research background
+
+The [Benchmarks’ Last Exam research team](https://benchmarks-last-exam.com/benchmarks/) tests selected findings with controlled experiments. The team keeps the grader fixed and checks whether equivalent solutions earn equal credit and whether a critical mistake costs points.
+
+For interactive tasks, the team can replay recorded actions and compare scores before and after changing one step. These experiments and replays are separate from BenchAuditor’s review of existing files and runs.
 
 ## Contributing
 
