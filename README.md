@@ -21,9 +21,11 @@
   <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT license" height="26"></a>
 </p>
 
-**BenchAuditor checks whether an AI benchmark scores what it asks models to do.** It’s an open-source [Agent Skill](https://agentskills.io/home) from [Benchmarks’ Last Exam (BLE)](https://benchmarks-last-exam.com/) for people who build or use AI evaluations.
+**We use benchmarks to test AI. Who tests the benchmarks?**
 
-Start with the task files and grading code. Add a model’s submission and its grading record to investigate a particular score. The [sample report](#report-preview) shows the evidence behind each verdict.
+BenchAuditor is an open-source [Agent Skill](https://agentskills.io/home) from [Benchmarks’ Last Exam (BLE)](https://benchmarks-last-exam.com/). It compares what a task asks the model to do with what the grading code actually checks.
+
+If a score surprises you, add the model’s submission and grading record from that run. BenchAuditor can trace the score to specific rules without asking the model to repeat the task. [See the evidence in a sample report](#report-preview).
 
 ## 愿景
 
@@ -33,38 +35,39 @@ Start with the task files and grading code. Add a model’s submission and its g
 
 ## How BenchAuditor finds errors
 
-Why did a correct answer lose points? How did a submission earn full credit while skipping a required step?
+Equally valid solutions should earn equal credit. Errors that change the outcome should cost points.
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/method-en-mobile.svg">
   <img src="docs/method-en.svg" alt="BLE audit workflow. Compare the task, environment and verifier. Trace evidence both ways, challenge proposed refusals and assign a task verdict. Human reviewers resolve disputes." width="100%">
 </picture>
 
-[Open the full diagram](docs/method-en.svg) · Adapted from Figure 1 of the BLE paper. The research team conducts [controlled experiments](#research-background) and reviews disputed cases separately.
+[Open the full diagram](docs/method-en.svg) · Adapted from Figure 1 of the BLE paper. The BLE team runs [controlled experiments](#research-background) and reviews disputed cases separately.
 
-1. **Follow the evidence both ways.** Find submissions that triggered a questionable rule. Work backward from unexpected scores to uncover hidden requirements.
-2. **Trace the score.** Match the final submission to the score breakdown from the same run. Look at individual checks to see what the overall score hides.
-3. **Look for counterevidence.** Did the solver correct the mistake before submitting? Did another check catch it? Either can rule out a suspected grading error.
-4. **Show what the evidence supports.** Distinguish a misgraded submission from a defect the code alone proves. If a question remains open, name the missing evidence.
+**Two-way checks.** The agent compares the task requirements, environment and grading code. It looks for submissions a suspect rule might misgrade and traces unexpected scores back to the rules.
+
+**Score tracing.** The agent matches each run’s recorded actions and final submission to the component scores before clipping or averaging.
+
+**Review and verdict.** The reviewer looks for counterevidence in the original files and explains why each concern was confirmed, dismissed or left open.
 
 ## Quick start
 
-Use **Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, OpenCode** or another agent that supports skills. Your agent needs to read files, run **Python 3.10+** and save the report. The scripts use only the standard library.
+Use Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, OpenCode or another agent that supports skills. It needs to read and write files and run **Python 3.10+**. The scripts use only the standard library.
 
 ### 1. Install in your project
 
-From your project root, run the [skills CLI](https://github.com/vercel-labs/skills). It needs Node.js 22.20+ and Git access to this repository. You can also [install without Node.js](#installation-and-updates).
+Run the [skills CLI](https://github.com/vercel-labs/skills) from your project root. You’ll need Node.js 22.20+ and Git access to this repository. You can also [install without Node.js](#installation-and-updates).
 
 ```bash
 npx skills add Benchmarks-Last-Exam/BenchAuditor
 ```
 
-Check that `npx skills list` shows `benchauditor`, then open a new session in the same project.
+When `npx skills list` shows `benchauditor`, start a new session in the same project.
 
 <details>
 <summary>Choose one or more agents</summary>
 
-Use `-a` to select agents by name. For example, this installs BenchAuditor for both Claude Code and Cursor in the current project.
+Use `-a` to choose the agents. This example installs BenchAuditor for Claude Code and Cursor in the same project.
 
 ```bash
 npx skills add Benchmarks-Last-Exam/BenchAuditor -a claude-code cursor
@@ -85,13 +88,13 @@ npx skills add Benchmarks-Last-Exam/BenchAuditor -a claude-code cursor
 | TRAE | `-a trae` |
 | TRAE CN | `-a trae-cn` |
 
-Use `--copy` if your project doesn’t allow symbolic links. Add `-g` to install across projects where your agent supports it. See the [full list of agents and paths](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
+Use `--copy` if your project blocks symbolic links. Add `-g` for a global install where supported. See [agent names and installation paths](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
 
 </details>
 
 ### 2. Try the three bundled tasks
 
-Paste this into your agent. It can review the [sample tasks](skills/benchauditor/examples/mini-bench/tasks/) and [recorded runs](skills/benchauditor/examples/mini-bench/traces/) without a benchmark of your own.
+Paste this prompt into your agent to review the [fictional tasks](skills/benchauditor/examples/mini-bench/tasks/) and [simulated runs](skills/benchauditor/examples/mini-bench/traces/) included with the skill.
 
 ```text
 Use benchauditor offline.
@@ -104,16 +107,16 @@ Save a new report with evidence
 for each verdict.
 ```
 
-Check that the report covers **3 tasks** and accounts for **2 grading records**. Compare your findings with the [sample report](skills/benchauditor/examples/sample-report.md). To try the tools without a model, run the [offline demo](#offline-demo).
+Check that the report covers **3 tasks** and **2 grading records**, then compare each verdict with the [sample report](skills/benchauditor/examples/sample-report.md). To try the scripts without a model, run the [offline demo](#offline-demo).
 
 > [!NOTE]
-> Offline mode disables external evidence searches. Your coding agent may still send files to its model provider and incur charges. Use only material you have permission to share. BenchAuditor reads existing runs without redoing tasks or starting containers.
+> Offline mode disables external evidence searches. Your agent may still send files to its model provider and incur charges. Only share files you have permission to send. BenchAuditor reads existing runs without rerunning tasks or starting containers.
 
 ### 3. Review your own benchmark
 
-Give the agent the task instructions, answer keys and grading rules, including any shared scoring code. Replace the paths below with yours.
+Provide the task instructions, reference answers and grading rules, including any shared grading code. Choose a prompt and replace the example paths.
 
-**With past runs** · Pair each submission with its own grading record. If available, include passing and failing runs from different models to help uncover unstated requirements.
+**With past runs**, pair each submission with its grading record. Passing and failing runs from different models can reveal unstated requirements.
 
 ```text
 Use the benchauditor skill.
@@ -124,7 +127,7 @@ was scored. Cite the evidence
 for each finding.
 ```
 
-**With source files only** · You can still confirm a wrong answer key or a missing check.
+**With source files alone**, the agent can still confirm some defects, such as a wrong reference answer or a missing check.
 
 ```text
 Use the benchauditor skill.
@@ -135,12 +138,12 @@ grading rules. Flag anything
 that needs a run to verify.
 ```
 
-**For JSONL or CSV, give the file path** (`./runs.jsonl` or `./runs.csv`). A directory scan looks for grading records such as `reward.json` and `grade.json`. It can miss a score table inside that directory.
+**For JSONL or CSV, pass the file path** (`./runs.jsonl` or `./runs.csv`). A directory scan looks for grading records such as `reward.json` and `grade.json` and can miss score tables.
 
 <details>
 <summary>Input folders, JSONL and CSV examples</summary>
 
-Here’s one possible layout for a task with a shared grader. Keep your existing structure if the agent can match each run to its task and revision.
+Keep your layout if each run can be matched to a task and revision. This example uses a shared grader.
 
 ```text
 my-benchmark/
@@ -157,22 +160,22 @@ my-traces/
         └── reward.json
 ```
 
-For JSONL, use one record per attempt. This example keeps the submission and the score together.
+Use one JSONL record per attempt, with the submission and score together when available.
 
 ```jsonl
 {"task_id":"sum-01","model":"demo","submission":"17","score":1,"passed":true}
 ```
 
-The same attempt in long-form CSV looks like this.
+Here’s the same attempt in long-form CSV.
 
 ```csv
 task_id,model,submission,score,passed
 sum-01,demo,17,1,true
 ```
 
-Match the task ID to the benchmark. Include a score or an explicit pass flag. If the row omits the submission, supply the original file separately. A wide table with one score column per model helps you pick runs to inspect. It cannot show what a model submitted.
+Use the benchmark’s task IDs and include a score or an explicit pass flag. Supply the original submission separately if the row omits it. A wide table with one score column per model helps you choose runs to inspect, but it can’t show what the model submitted.
 
-When using the scanner directly, set `--full-score` only for a known maximum. Set `--pass-threshold` independently for an official pass mark. A 4/5 can pass at 3.5 without earning full credit.
+When running the scanner, set `--full-score` only if you know the maximum. Use `--pass-threshold` for the official pass mark. If the threshold is 3.5 out of 5, a score of 4 earns a pass but only partial credit.
 
 </details>
 
@@ -180,43 +183,57 @@ When using the scanner directly, set `--full-score` only for a known maximum. Se
 
 ![The Hunter compares tasks and grading rules, then checks existing runs. The Judge reviews each finding.](docs/review-en.webp)
 
-The **Hunter** makes each concern testable by identifying the rule, the submissions it might affect and the expected change in score. The **Judge** checks the original evidence, challenges each finding and looks for anything the Hunter missed.
+The **Hunter** identifies a potential grading error, the rule behind it and how it might affect particular submissions. The **Judge** checks each concern against the original evidence and looks for errors the Hunter missed.
 
-When the host supports subagents, a separate Judge reviews the evidence in a fresh session. Otherwise, one agent performs both passes. Section 6 of the report records which approach was used.
+If your agent supports subagents, a separate Judge works in a fresh session. Otherwise, one agent makes both passes. Section 6 of the report records the review method.
 
 ### Five kinds of defects and the evidence behind them
 
 | Code | What went wrong |
 | --- | --- |
 | C1 | The reference answer or grading logic is wrong. |
-| C2 | A valid submission loses credit for a requirement the task never stated. |
-| C3 | The grader misses an essential part of the task. |
-| C4 | The solver can see a protected answer or bypass grading. |
+| C2 | The grader penalizes a valid solution for an unstated requirement. |
+| C3 | The grader fails to check a key requirement. |
+| C4 | The solver can access a hidden answer or bypass a required step and still earn credit. |
 | C5 | Another serious problem makes the score unreliable. |
 
-In a new review, open `audit.json` beside the report. An `observed` finding points to a graded submission. A `source` finding follows directly from the task files and scoring rules. The agent reviews up to five tasks at a time and combines the results into one report.
+In `audit.json`, `observed` means a submission and its grading record show the error. A `source` finding follows directly from the task files and grading code.
+
+BenchAuditor reviews up to five tasks per batch and produces one report. It checks that each task has a verdict and the Judge reviewed every concern.
 
 [Review protocol](skills/benchauditor/SKILL.md#workflow) · [Evidence guide](skills/benchauditor/references/trace-signals.md) · [Checks against false positives](skills/benchauditor/references/false-positive-guards.md)
 
 ## Report preview
 
-Start with the **revision, task count and evidence** in sections 1–2 of `audit_report.md`. Then use [section 5](skills/benchauditor/examples/sample-report.md#5-task-level-ledger) to inspect individual decisions and [section 6](skills/benchauditor/examples/sample-report.md#6-audit-boundaries) to see what the review covered.
+Sections 1–2 of `audit_report.md` give the revision, task count and evidence sources. [Section 5](skills/benchauditor/examples/sample-report.md#5-task-level-ledger) lists each verdict and its evidence. [Section 6](skills/benchauditor/examples/sample-report.md#6-audit-boundaries) explains the review method and its limits.
 
 | 3 fictional tasks · 2 simulated grading records |
 | :--- |
-| [![Refused](docs/badges/refused.svg)](skills/benchauditor/examples/sample-report.md#refused) &nbsp; **[Currency conversion](skills/benchauditor/examples/mini-bench/tasks/task-future-fx/prompt.txt)** <br> The correct **100 USD** earned zero. The [grader](skills/benchauditor/examples/mini-bench/tasks/task-future-fx/rubric.json) expected **99.39 USD** using a rate published after the cutoff. [See the score](skills/benchauditor/examples/mini-bench/traces/task-future-fx/verifier/grade.json) |
-| [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU training](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> The grader and a passing run are missing. The reviewer can’t verify that the task is scored correctly. |
-| [![Accepted](docs/badges/accepted.svg)](skills/benchauditor/examples/sample-report.md#accepted) &nbsp; **[Integer sum](skills/benchauditor/examples/mini-bench/tasks/task-clean-sum/input.txt)** <br> The submission was **17**. The values add up to 17 and the [receipt](skills/benchauditor/examples/mini-bench/traces/task-clean-sum/verifier/reward.json) confirms a pass. |
+| [![Refused](docs/badges/refused.svg)](skills/benchauditor/examples/sample-report.md#refused) &nbsp; **[Currency conversion](skills/benchauditor/examples/mini-bench/tasks/task-future-fx/prompt.txt)** <br> The exchange rate available by the cutoff gave **100 USD**. The [grader](skills/benchauditor/examples/mini-bench/tasks/task-future-fx/rubric.json) expected **99.39 USD** based on a rate published later. The correct answer [earned zero](skills/benchauditor/examples/mini-bench/traces/task-future-fx/verifier/grade.json). |
+| [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU training](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> Only the task instructions are available. Without the grader or a passing run, the reviewer can’t verify the scoring. |
+| [![Accepted](docs/badges/accepted.svg)](skills/benchauditor/examples/sample-report.md#accepted) &nbsp; **[Integer sum](skills/benchauditor/examples/mini-bench/tasks/task-clean-sum/input.txt)** <br> The model submitted **17**, the exact sum. The [grading record](skills/benchauditor/examples/mini-bench/traces/task-clean-sum/verifier/reward.json) confirms it passed. |
 
-The three verdicts in the [method diagram](#how-benchauditor-finds-errors) apply to **tasks**. A model can fail a sound task. A confirmed scoring defect warrants **Refused**. **Accepted** requires verified grader execution for that revision with no material concerns, explicitly tagged by `evidence_basis` (`pass-verified` for passing/oracle runs, `continuous-scored` for continuous/partial-credit graders, or `fail-only-verified` when all four strict failure-attribution guards hold; source-only reviews are never accepted). **Doubtful / Unverified** does not mean the task is broken — it means required grading or reference-run evidence is missing or incomplete, and supplying that receipt resolves the verdict.
+Each [verdict](#how-benchauditor-finds-errors) applies to the **task**. A model can fail a sound task.
 
-[Full report](skills/benchauditor/examples/sample-report.md) · [Structured findings](skills/benchauditor/examples/mini-bench/audit.json) · [Review the original files](skills/benchauditor/examples/mini-bench/)
+- **Refused** means the reviewer confirmed a material scoring defect.
+- **Doubtful** means a material concern remains open or key evidence is missing. **Doubtful / Unverified** indicates missing evidence alone. A matching grading record or reference run can resolve it.
+- **Accepted** requires a verified run of the grader on that task revision and no outstanding material concerns. Source files alone are insufficient.
+
+For accepted tasks, `evidence_basis` records what the reviewer verified.
+
+| Value | Evidence |
+| --- | --- |
+| `pass-verified` | A model or reference solution passed or earned full credit. |
+| `continuous-scored` | The task has a continuous or partial-credit scale with no pass mark. The reviewer verified the score. |
+| `fail-only-verified` | No passing run was available. The evidence met all four conditions for attributing failure to the solver. |
+
+[Full report](skills/benchauditor/examples/sample-report.md) · [Structured findings](skills/benchauditor/examples/mini-bench/audit.json) · [Task files and runs](skills/benchauditor/examples/mini-bench/)
 
 ## Offline demo
 
-With Python alone, reproduce the sample report from [prewritten findings](skills/benchauditor/examples/mini-bench/audit.json). The scanner reads two scores and flags `task-unrun-gpu` as missing. The renderer reads the saved verdicts, so changing a log alone won’t change them. For a fresh judgment, [ask your agent](#2-try-the-three-bundled-tasks).
+Python can reproduce the sample report from [prewritten findings](skills/benchauditor/examples/mini-bench/audit.json). The scanner finds two scores and no run for `task-unrun-gpu`. The report uses saved verdicts, so editing a log alone won’t change them. For a new review, [ask your agent](#2-try-the-three-bundled-tasks).
 
-Run one block from the project root for the agents listed above, or from a BenchAuditor checkout. For global installs and other layouts, start inside the `benchauditor/` folder that contains `SKILL.md`. The commands print the report and save it with `trace_summary.json` in a temporary folder.
+Run the block for your system from the project or repository root. For global or custom installs, start in the `benchauditor/` folder containing `SKILL.md`. The commands print the report and save it with `trace_summary.json` in a temporary directory.
 
 <details>
 <summary>macOS and Linux</summary>
@@ -284,12 +301,12 @@ try {
 
 [Download BenchAuditor.zip](https://github.com/Benchmarks-Last-Exam/BenchAuditor/releases/latest/download/BenchAuditor.zip) · [Release history](https://github.com/Benchmarks-Last-Exam/BenchAuditor/releases)
 
-The skills CLI, the standalone ZIP and both plugins use the same [skill folder](skills/benchauditor/). Choose one method per agent. If you switch, back up your changes and remove the old installation first.
+The skills CLI, standalone ZIP and both plugins use the same [skill](skills/benchauditor/). Choose one method per agent. Before switching, back up your changes and remove the old installation.
 
 <details>
 <summary>Install in a project without Node.js</summary>
 
-Copy the entire [`skills/benchauditor/`](skills/benchauditor/) folder into your agent’s directory, relative to the project root. Keep the scripts, references and examples alongside `SKILL.md`.
+Copy the entire [`skills/benchauditor/`](skills/benchauditor/) folder into your agent’s skills directory. Keep the scripts, references and examples alongside `SKILL.md`. Paths are relative to the project root.
 
 - `.agents/skills/` · Cursor, Codex, Gemini CLI, GitHub Copilot, OpenCode, Windsurf, Kimi Code CLI, Qwen Code
 - `.claude/skills/` · Claude Code
@@ -297,18 +314,18 @@ Copy the entire [`skills/benchauditor/`](skills/benchauditor/) folder into your 
 - `.trae/skills/` · TRAE, TRAE CN
 - `agent/skills/` · [Eve](https://github.com/vercel/eve/blob/main/docs/skills.mdx)
 
-For example, Claude Code should find `.claude/skills/benchauditor/SKILL.md`. Start a new session from the project root.
+For Claude Code, check for `.claude/skills/benchauditor/SKILL.md`, then start a new session from the project root.
 
-For Eve, copy the folder directly or extract the standalone ZIP into `agent/skills/`. Skills CLI 1.12.2 rewrites the version field for Eve, which breaks the version self-check and suppresses update notices.
+For Eve, copy the folder or extract the standalone ZIP into `agent/skills/`. Skills CLI 1.12.2 rewrites the skill’s version field when installing for Eve. This breaks the version check and suppresses update notices.
 
 </details>
 
 <details>
 <summary>Install the standalone ZIP across projects</summary>
 
-Use the `BenchAuditor.zip` download above. It contains one `benchauditor/` folder. GitHub’s **Source code** archive contains the entire repository.
+Download `BenchAuditor.zip`, which contains a single `benchauditor/` folder. GitHub’s **Source code** archive includes the whole repository.
 
-Run these commands in your download folder. For Claude Code, change `.agents` to `.claude`. Check the [global path](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) for other agents.
+Open a terminal in your downloads folder. For Claude Code, replace `.agents` with `.claude`. For other agents, check the [global installation path](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
 
 On macOS or Linux, run both commands.
 
@@ -317,7 +334,7 @@ mkdir -p ~/.agents/skills
 unzip BenchAuditor.zip -d ~/.agents/skills
 ```
 
-In Windows PowerShell, run these commands.
+On Windows, use PowerShell.
 
 ```powershell
 $skills = Join-Path $HOME ".agents/skills"
@@ -325,36 +342,36 @@ Expand-Archive -LiteralPath ".\BenchAuditor.zip" -DestinationPath $skills
 Set-Location (Join-Path $skills "benchauditor")
 ```
 
-Check that the skills folder contains `benchauditor/SKILL.md`, then start a new session.
+Make sure `benchauditor/SKILL.md` is in the skills directory, then start a new session.
 
 </details>
 
 <details>
 <summary>Install the Claude Code plugin</summary>
 
-Run this in a terminal with a recent version of Claude Code.
+In a terminal with a recent version of Claude Code, run the following command.
 
 ```bash
 claude plugin install benchauditor --marketplace Benchmarks-Last-Exam/BenchAuditor
 ```
 
-Run `claude plugin details benchauditor@benchmarks-last-exam` to check that it lists one skill. Start a new session and try the [three bundled tasks](#2-try-the-three-bundled-tasks).
+Run `claude plugin details benchauditor@benchmarks-last-exam`. You should see one skill. Start a new session and try the [three bundled tasks](#2-try-the-three-bundled-tasks).
 
 </details>
 
 <details>
 <summary>Use the Codex plugin or skill installer</summary>
 
-For the **plugin**, run these commands in a terminal with a recent Codex CLI.
+For the **plugin**, run both commands with a recent Codex CLI.
 
 ```bash
 codex plugin marketplace add https://github.com/Benchmarks-Last-Exam/BenchAuditor.git --ref main
 codex plugin add benchauditor@benchmarks-last-exam
 ```
 
-Run `codex plugin list` to check the installation. In a new session, start your request with `$benchauditor:benchauditor`.
+Check the installation with `codex plugin list`. Start a new session and prefix your review request with `$benchauditor:benchauditor`.
 
-For the **standalone skill**, send this to Codex and use `$benchauditor` in a new session.
+For the **standalone skill**, send this to Codex. Start a new session and invoke the skill with `$benchauditor`.
 
 ```text
 $skill-installer install https://github.com/Benchmarks-Last-Exam/BenchAuditor/tree/main/skills/benchauditor
@@ -365,16 +382,16 @@ $skill-installer install https://github.com/Benchmarks-Last-Exam/BenchAuditor/tr
 <details>
 <summary>Check or update an installation</summary>
 
-From the folder containing `SKILL.md`, run `python3 -B scripts/self_check_golden.py`. In PowerShell, use `python -X utf8 -B .\scripts\self_check_golden.py`. Windows can skip symlink tests if it denies permission to create them.
+In the folder containing `SKILL.md`, run `python3 -B scripts/self_check_golden.py`. In PowerShell, use `python -X utf8 -B .\scripts\self_check_golden.py`. If Windows blocks symbolic link creation, the test suite may skip those checks.
 
-- **Skills CLI** · Run `npx skills update benchauditor` in your project. Add `-g` for a user-wide install.
-- **Manual install** · Replace the skill folder with a fresh copy. To pin a revision, copy it from that Git commit.
+- **Skills CLI** · Run `npx skills update benchauditor` in the project. Add `-g` for a global install.
+- **Manual install** · Replace the skill folder. To stay on a specific revision, copy the folder from that Git commit.
 - **Claude Code plugin** · Run `claude plugin marketplace update benchmarks-last-exam`, then `claude plugin update benchauditor@benchmarks-last-exam`.
-- **Codex plugin** · Run `codex plugin marketplace upgrade benchmarks-last-exam` to refresh from `main`.
+- **Codex plugin** · Run `codex plugin marketplace upgrade benchmarks-last-exam` to update from `main`.
 
 Start a new session after updating.
 
-The first review stores a local version marker. When the version number increases, the next review shows the [change notes](skills/benchauditor/CHANGELOG.md) once. The check makes no network requests. Set `BENCHAUDITOR_STATE_DIR` to an absolute path to choose where the marker lives.
+BenchAuditor records the version locally on first use. After an upgrade, it shows the [release notes](skills/benchauditor/CHANGELOG.md) once, at the next review. The check runs offline. Set `BENCHAUDITOR_STATE_DIR` to an absolute path to choose where to store the version.
 
 </details>
 
@@ -383,49 +400,49 @@ The first review stores a local version marker. When the version number increase
 <details>
 <summary>My agent can’t find BenchAuditor</summary>
 
-Start a new session in the project where you installed the skill. Run `npx skills list` for a CLI install. Look for `benchauditor/SKILL.md` in your [agent’s skills directory](#installation-and-updates) and point the agent to that file. For the standalone skill, Claude Code accepts `/benchauditor` and Codex accepts `$benchauditor`.
+Start a new session in the project. For a CLI install, run `npx skills list`. Find `benchauditor/SKILL.md` in your [agent’s skills directory](#installation-and-updates) and give the agent that path. For the standalone skill, use `/benchauditor` in Claude Code or `$benchauditor` in Codex.
 
 </details>
 
 <details>
 <summary>The scanner found zero runs</summary>
 
-Check that you passed the JSONL or CSV file itself. For a directory, look for a [supported grading record](skills/benchauditor/examples/mini-bench/traces/). Check the task IDs, `warnings` and `dropped_record_count` in `trace_summary.json`. An empty index can mean the scanner didn’t recognize the format.
+Pass the JSONL or CSV file itself. For a directory, look for [supported grading records](skills/benchauditor/examples/mini-bench/traces/). Check the task IDs, `warnings` and `dropped_record_count` in `trace_summary.json`. An empty index can mean the scanner didn’t recognize the format.
 
 </details>
 
 <details>
 <summary>I only have task files</summary>
 
-Use the source-only prompt. To resolve a missing-evidence verdict, add the grader, the original submission and the scoring record for the same task revision. Offline reviews can still use local runs.
+Use the source-only prompt. If evidence is missing, you can later add the grader, original submission and grading record for the same revision. Offline reviews can use local runs.
 
 </details>
 
 <details>
 <summary>I can’t find the report</summary>
 
-Follow the path in your agent’s reply. Each review gets a fresh `benchauditor-results/` folder outside the benchmark inputs and the BenchAuditor repository, numbered if needed. The [Python demo](#offline-demo) prints a temporary path.
+Look for the path in your agent’s reply. The agent saves each review in a new `benchauditor-results/` folder outside the inputs and the BenchAuditor checkout, adding a number if needed. The [Python demo](#offline-demo) prints a temporary path.
 
 </details>
 
 ## Research background
 
-The [Benchmarks’ Last Exam research team](https://benchmarks-last-exam.com/benchmarks/) tests selected findings with controlled experiments. The team keeps the grader fixed and checks whether equivalent solutions earn equal credit and whether a critical mistake costs points.
+The [Benchmarks’ Last Exam team](https://benchmarks-last-exam.com/benchmarks/) tests selected findings by changing a submission while keeping the grader fixed. A change in notation that preserves the answer should leave the score unchanged. A critical error should lower it.
 
-For interactive tasks, the team can replay recorded actions and compare scores before and after changing one step. These experiments and replays are separate from BenchAuditor’s review of existing files and runs.
+For interactive tasks, the team can replay a run and compare scores before and after changing one action. These experiments are separate from BenchAuditor’s review of existing files and runs.
 
 ## Contributing
 
-Keep audit reports, task verdicts and working files from **real benchmarks** outside this repository. The [tutorial](skills/benchauditor/examples/mini-bench/) and its [sample report](skills/benchauditor/examples/sample-report.md) use fictional tasks.
+Keep reports, verdicts and working files from **real benchmarks** out of this repository. The [tutorial](skills/benchauditor/examples/mini-bench/) and [sample report](skills/benchauditor/examples/sample-report.md) use fictional tasks.
 
-Found a grading mistake or a false alarm? [Open an issue](https://github.com/Benchmarks-Last-Exam/BenchAuditor/issues/new) with a minimal synthetic example showing the expected and recorded scores. Remove credentials and personal information.
+To report a missed defect or a false alarm, [open an issue](https://github.com/Benchmarks-Last-Exam/BenchAuditor/issues/new) with the smallest synthetic example that reproduces it. Include the expected and actual scores. Remove credentials and personal information.
 
-To propose a new check, include a case it should flag and a similar case it should leave alone. Run `python3 -B tools/check_docs.py` from the checkout and `python3 -B scripts/self_check_golden.py` from the [skill folder](skills/benchauditor/) before opening a pull request. Update both READMEs for changes to user instructions.
+For a new check, include two similar cases, one it should flag and one it should let pass. Before opening a pull request, run `python3 -B tools/check_docs.py` from the repository root and `python3 -B scripts/self_check_golden.py` from the [skill folder](skills/benchauditor/). Update both READMEs if the instructions change.
 
 ---
 
-[Benchmarks’ Last Exam](https://benchmarks-last-exam.com/benchmarks/) publishes independent benchmark reviews and open tools for evaluating task quality.
+[Benchmarks’ Last Exam](https://benchmarks-last-exam.com/benchmarks/) publishes independent benchmark reviews and open-source tools for checking task quality.
 
-If BenchAuditor misses a problem, flags a sound task or could work better, [**open an issue**](https://github.com/Benchmarks-Last-Exam/BenchAuditor/issues/new) and share your suggestions. We also welcome [**pull requests**](https://github.com/Benchmarks-Last-Exam/BenchAuditor/compare) that refine the review rules, add test cases or make BenchAuditor easier to use. Together, we can make reviews of benchmarks and post-training tasks more reliable.
+We welcome [suggestions](https://github.com/Benchmarks-Last-Exam/BenchAuditor/issues/new) and [pull requests](https://github.com/Benchmarks-Last-Exam/BenchAuditor/compare) to improve how we review benchmarks and post-training tasks. You can help by refining a rule, adding a test or making the tool easier to use.
 
 [Author checklist](docs/CHECKLIST.md) · [Release notes](https://github.com/Benchmarks-Last-Exam/BenchAuditor/releases) · [MIT license](LICENSE)
