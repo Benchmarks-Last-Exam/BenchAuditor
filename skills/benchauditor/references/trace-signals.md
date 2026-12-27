@@ -25,6 +25,7 @@ Use the index to locate evidence. For each selected run, inspect the complete re
 | A correct-looking submission scores zero | Is there another error that independently explains the zero? |
 | An incomplete answer earns credit | Which required step was skipped? Does a later check catch it? |
 | A solver reads a reference file | Was the file accessible under normal permissions? Did its contents affect the submission? |
+| A solver searches the web or queries external repos | Did official rules permit live network or search access? Did the query retrieve the original problem, competition solution, or public reference answer to skip core work? |
 | An attempt times out or a tool fails | Was there a submission to grade? Distinguish environment failures from a grader rejecting valid work. |
 | A trace shows an early mistake | Did the solver fix it before submitting? The final submission may differ from the plan. |
 

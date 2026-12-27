@@ -15,7 +15,7 @@ Read the instructions, setup, reference solution and grader together. Document m
 5. **Core Deliverable Coverage** — Does the verifier actually validate every primary deliverable and reject core errors, rather than checking only metadata, file existence, or loose substrings?
 6. **Prohibitions & Resource Accounting** — If the task forbids specific libraries/shortcuts or caps resources (wall-clock time, steps, tokens, memory), does the verifier enforce those rules and time all relevant phases?
 7. **Preprocessing Fidelity & Wiring** — Does grading preprocessing silently drop meaningful signal (whitespace, duplicate rows, resampling, truncation, modality loss), or read a stale/wrong artifact path?
-8. **Integrity, Isolation & Aggregation** — Are ground-truth answers isolated from the solver environment, is the reward channel tamper-resistant, and does score aggregation distinguish infrastructure errors from genuine `0.0` failures without silently dropping failed judge calls?
+8. **Integrity, Isolation & Aggregation** — Are ground-truth answers isolated from the solver environment, for benchmarks that explicitly enable live internet or search tools do anti-search controls prevent direct lookup of public answers, is the reward channel tamper-resistant, and does score aggregation distinguish infrastructure errors from genuine `0.0` failures without silently dropping failed judge calls?
 
 ---
 
@@ -46,6 +46,7 @@ Read the instructions, setup, reference solution and grader together. Document m
 1. **Ground-Truth Files Exposed to Solver**: Setup copies reference outputs, private test files, or near-identical solution artifacts into a solver-readable path (for example, a shared working or temporary directory).
 2. **Integrity Check Ignored by Score Writer**: Verifier runs a contamination or validity detector that flags a submission as invalid, yet still writes the unpenalized raw score to the final grading record.
 3. **Mutable State or Self-Reported Receipt Grading**: Verifier relies solely on a mutable local completion flag or solver-writable client/session state (for example, a writable config boolean or self-reported hash/status record) without independently verifying the real output artifact.
+4. **Unfiltered Live Search / Public-Source Lookup**: When official benchmark rules or harness configuration explicitly enable live web or search tools on tasks derived from publicly searchable sources (such as public competitions, repositories, or datasets), the harness lacks effective anti-search controls (or relies only on prompt-level prohibitions or easily bypassed filters), allowing a solver to look up the reference answer instead of solving the task.
 
 ## C5 — Other Severe Validity Defects
 1. **Non-Deterministic / External-State Dependence**: Grading depends on live external APIs, unpinned timestamps, or unseeded stochasticity that flips pass/fail across identical submissions.
