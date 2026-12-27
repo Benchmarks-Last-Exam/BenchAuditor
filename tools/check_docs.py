@@ -47,6 +47,7 @@ def anchors(path):
     text, _ = sections(path)
     ids = set(re.findall(r"""\b(?:id|name)=["']([^"']+)["']""", text))
     for heading in re.findall(r"^#{1,6} +(.+)$", text, re.M):
+        heading = re.sub(r"<[^>]+>", "", heading).strip()
         slug = re.sub(r"[^\w -]", "", html.unescape(heading).lower()).replace(" ", "-")
         anchor = slug
         suffix = 0
@@ -59,7 +60,7 @@ def anchors(path):
 
 def check_links(path, text, translation):
     links = re.findall(r"\]\(\s*([^\s)]+)", text)
-    links += re.findall(r"""\b(?:href|src)\s*=\s*["']([^"']*)["']""", text, re.I)
+    links += re.findall(r"""\b(?:href|src|srcset)\s*=\s*["']([^"']*)["']""", text, re.I)
     check(translation in links, f"{path.name}: missing language link to {translation}")
     check(ZIP in links, f"{path.name}: missing latest release download {ZIP}")
     for link in links:
@@ -77,6 +78,8 @@ def check_links(path, text, translation):
 def read_examples(filename, translation):
     path = ROOT / filename
     text, blocks = sections(path)
+    title = re.sub(r"<[^>]+>", "", text.splitlines()[0])
+    check(title.split() == ["#", "BenchAuditor"], f"{filename}: check the project title")
     check_links(path, text, translation)
     agents = re.findall(r"^\|.*?`-a ([a-z-]+)`", text, re.M)
     check(sorted(agents) == sorted(AGENTS), f"{filename}: check the agent options table")

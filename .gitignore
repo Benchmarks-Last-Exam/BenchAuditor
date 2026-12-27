@@ -2,5 +2,17 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .venv/
+
+# Keep local review outputs out of the repository, including individual files.
 benchauditor-results/
 benchauditor-results-*/
+audit_report*.md
+audit.json
+candidates.json
+run_facts*.json
+trace_summary*.json
+traces_receipts/
+
+# These two files are inputs for the fictional three-task tutorial.
+!/skills/benchauditor/examples/mini-bench/audit.json
+!/skills/benchauditor/examples/mini-bench/candidates.json

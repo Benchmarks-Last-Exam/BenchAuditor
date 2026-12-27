@@ -1,4 +1,4 @@
-# BenchAuditor
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/ble-mark-light.svg"><img src="docs/ble-mark.svg" width="40" alt=""></picture> BenchAuditor
 
 <p align="center">
   <a href="README.zh-CN.md">简体中文</a>&nbsp;·
@@ -24,6 +24,12 @@
 **BenchAuditor checks whether an AI benchmark scores what it asks models to do.** It’s an open-source [Agent Skill](https://agentskills.io/home) from [Benchmarks’ Last Exam (BLE)](https://benchmarks-last-exam.com/) for people who build or use AI evaluations.
 
 Start with the task files and grading code. Add a model’s submission and its grading record to investigate a particular score. The [sample report](#report-preview) shows the evidence behind each verdict.
+
+## 愿景
+
+**让真实世界定义 AI 的进步。**
+
+*Let the real world define AI progress.*
 
 ## How BenchAuditor finds errors
 
@@ -196,7 +202,7 @@ In a new review, open `audit.json` beside the report. An `observed` finding poin
 
 Start with the **revision, task count and evidence** in sections 1–2 of `audit_report.md`. Then use [section 5](skills/benchauditor/examples/sample-report.md#5-task-level-ledger) to inspect individual decisions and [section 6](skills/benchauditor/examples/sample-report.md#6-audit-boundaries) to see what the review covered.
 
-| 3 tasks reviewed · 2 grading records |
+| 3 fictional tasks · 2 simulated grading records |
 | :--- |
 | [![Refused](docs/badges/refused.svg)](skills/benchauditor/examples/sample-report.md#refused) &nbsp; **[Currency conversion](skills/benchauditor/examples/mini-bench/tasks/task-future-fx/prompt.txt)** <br> The correct **100 USD** earned zero. The [grader](skills/benchauditor/examples/mini-bench/tasks/task-future-fx/rubric.json) expected **99.39 USD** using a rate published after the cutoff. [See the score](skills/benchauditor/examples/mini-bench/traces/task-future-fx/verifier/grade.json) |
 | [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU training](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> The grader and a passing run are missing. The reviewer can’t verify that the task is scored correctly. |
@@ -398,7 +404,7 @@ Use the source-only prompt. To resolve a missing-evidence verdict, add the grade
 <details>
 <summary>I can’t find the report</summary>
 
-Follow the path in your agent’s reply. Each review gets a fresh `benchauditor-results/` folder, numbered if needed. When reviewing the current directory, the agent saves results beside it. The [Python demo](#offline-demo) prints a temporary path instead.
+Follow the path in your agent’s reply. Each review gets a fresh `benchauditor-results/` folder outside the benchmark inputs and the BenchAuditor repository, numbered if needed. The [Python demo](#offline-demo) prints a temporary path.
 
 </details>
 
@@ -410,7 +416,9 @@ For interactive tasks, the team can replay recorded actions and compare scores b
 
 ## Contributing
 
-Found a grading mistake or a false alarm? [Open an issue](https://github.com/Benchmarks-Last-Exam/BenchAuditor/issues/new) with the task revision, expected and recorded scores, and the smallest shareable example. Use synthetic data for private cases. Remove credentials and personal information.
+Keep audit reports, task verdicts and working files from **real benchmarks** outside this repository. The [tutorial](skills/benchauditor/examples/mini-bench/) and its [sample report](skills/benchauditor/examples/sample-report.md) use fictional tasks.
+
+Found a grading mistake or a false alarm? [Open an issue](https://github.com/Benchmarks-Last-Exam/BenchAuditor/issues/new) with a minimal synthetic example showing the expected and recorded scores. Remove credentials and personal information.
 
 To propose a new check, include a case it should flag and a similar case it should leave alone. Run `python3 -B tools/check_docs.py` from the checkout and `python3 -B scripts/self_check_golden.py` from the [skill folder](skills/benchauditor/) before opening a pull request. Update both READMEs for changes to user instructions.
 

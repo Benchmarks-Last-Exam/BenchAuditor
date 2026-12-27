@@ -1,4 +1,4 @@
-# BenchAuditor
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/ble-mark-light.svg"><img src="docs/ble-mark.svg" width="40" alt=""></picture> BenchAuditor
 
 <p align="center">
   <a href="README.md">English</a>&nbsp;·
@@ -24,6 +24,12 @@
 **BenchAuditor 帮你核对 AI 评测的评分规则是否符合题目要求。** 这是 [Benchmarks’ Last Exam（BLE）](https://benchmarks-last-exam.com/zh/) 为评测开发者和使用者提供的开源 [Agent Skill](https://agentskills.io/home)。
 
 有题目和评分代码就能开始审查。要追查某次得分，再提供模型当时的提交和评分记录。你可以在[示例报告](#报告预览)中查看每道题的判定依据。
+
+## 愿景
+
+**让真实世界定义 AI 的进步。**
+
+*Let the real world define AI progress.*
 
 ## BenchAuditor 的审查方法
 
@@ -193,7 +199,7 @@ sum-01,demo,17,1,true
 
 打开 `audit_report.md`，先在第 1、2 节确认**版本、题目数量和证据来源**。再到[第 5 节](skills/benchauditor/examples/sample-report.md#5-task-level-ledger)看逐题结论，到[第 6 节](skills/benchauditor/examples/sample-report.md#6-audit-boundaries)了解审查范围和局限。
 
-| 共 3 道题 · 2 份评分记录 |
+| 3 道虚构教学题 · 2 份模拟评分记录 |
 | :--- |
 | [![Refused](docs/badges/refused.svg)](skills/benchauditor/examples/sample-report.md#refused) &nbsp; **[汇率换算](skills/benchauditor/examples/mini-bench/tasks/task-future-fx/prompt.txt)** <br> 正确答案 **100 美元**得了零分。[评分规则](skills/benchauditor/examples/mini-bench/tasks/task-future-fx/rubric.json)用了截止日期后才公布的汇率，要求答 **99.39 美元**。[查看评分记录](skills/benchauditor/examples/mini-bench/traces/task-future-fx/verifier/grade.json) |
 | [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU 训练](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> 缺少评分器和通过记录，暂时无法核实评分是否可靠。 |
@@ -395,7 +401,7 @@ $skill-installer install https://github.com/Benchmarks-Last-Exam/BenchAuditor/tr
 <details>
 <summary>找不到生成的报告</summary>
 
-先看助手回复中的路径。每次审查都会新建 `benchauditor-results/` 目录，重名时会加上编号。审查当前目录时，结果保存在上一级目录下。[Python 演示](#离线试用)会在终端打印临时目录的路径。
+先看助手回复中的路径。助手会在待审材料和 BenchAuditor 仓库之外新建 `benchauditor-results/` 目录，重名时会加上编号。[Python 演示](#离线试用)会在终端打印临时目录的路径。
 
 </details>
 
@@ -407,7 +413,9 @@ $skill-installer install https://github.com/Benchmarks-Last-Exam/BenchAuditor/tr
 
 ## 参与贡献
 
-发现评分错误或审查误判时，欢迎[提交 Issue](https://github.com/Benchmarks-Last-Exam/BenchAuditor/issues/new)。请写明题目版本、预期得分和实际得分，附上能复现问题的最小样例。涉及私有数据时请改用模拟材料，移除凭据和个人信息。
+请将**真实 Benchmark** 的审查报告、逐题结论和审查过程文件保存在本仓库之外。仓库中的[教学示例](skills/benchauditor/examples/mini-bench/)和[示例报告](skills/benchauditor/examples/sample-report.md)使用的都是虚构题目。
+
+发现评分错误或审查误判时，欢迎[提交 Issue](https://github.com/Benchmarks-Last-Exam/BenchAuditor/issues/new)。请用最小模拟样例说明预期得分和实际得分，并移除凭据和个人信息。
 
 建议新增检查项时，请给出两个例子，一个能暴露问题，另一个看起来相似但评分正确。提交 PR 前，在仓库根目录运行 `python3 -B tools/check_docs.py`，再到 [Skill 目录](skills/benchauditor/)运行 `python3 -B scripts/self_check_golden.py`。涉及用法的变更请同步更新中英文 README。
 

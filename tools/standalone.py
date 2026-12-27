@@ -16,6 +16,27 @@ def check(condition, message):
         raise SystemExit(message)
 
 
+def check_review_outputs(tracked):
+    """Catch force-added outputs and renamed reports before packaging."""
+    ignored = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--ignored", "--exclude-per-directory=.gitignore"], cwd=ROOT
+    )
+    check(not ignored, f"Remove ignored files from version control:\n{ignored.decode()}")
+    examples = Path("skills") / NAME / "examples"
+    tutorial = examples / "mini-bench/audit.json"
+    demo = json.loads((ROOT / tutorial).read_text(encoding="utf-8"))
+    check(demo.get("benchmark") == "Three fictional tasks", "Keep the tutorial fictional")
+    for path in tracked:
+        if path in (tutorial, examples / "sample-report.md"):
+            continue  # check_docs.py verifies the sample against the tutorial.
+        if path.suffix.lower() not in {".md", ".json", ".jsonl"} or (ROOT / path).is_symlink():
+            continue
+        text = (ROOT / path).read_text(encoding="utf-8-sig")
+        report = "## 5. Task-Level Ledger" in text and "## 6. Audit Boundaries" in text
+        audit = all(key in text for key in ('"task_id"', '"verdict"', '"finding_reviews"'))
+        check(not (report or audit), f"Keep audit results outside BenchAuditor: {path}")
+
+
 def stage(destination):
     market = json.loads((ROOT / ".agents/plugins/marketplace.json").read_text(encoding="utf-8"))
     entry, = market["plugins"]
@@ -31,6 +52,7 @@ def stage(destination):
     # A second entry point can cause installers to select the wrong folder.
     files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
     tracked = [Path(item.decode()) for item in files.split(b"\0") if item]
+    check_review_outputs(tracked)
     check([p for p in tracked if p.name == "SKILL.md"] == [folder / "SKILL.md"],
           f"Expected a single skill at skills/{NAME}/SKILL.md")
     instructions = (skill / "SKILL.md").read_text(encoding="utf-8")
@@ -41,7 +63,7 @@ def stage(destination):
     check((skill / "CHANGELOG.md").read_text(encoding="utf-8").startswith(f"# BenchAuditor changes\n\n## {version}\n\n"),
           "Include release notes for the installed version")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    check(readme.startswith("# BenchAuditor\n") and "unzip BenchAuditor.zip " in readme
+    check("unzip BenchAuditor.zip " in readme
           and f"codex plugin add {NAME}@{market['name']}" in readme
           and f"v{version}" not in readme, "Check the installation commands in the README")
     # Local builds and CI must pass the same bilingual checks before staging any files.
