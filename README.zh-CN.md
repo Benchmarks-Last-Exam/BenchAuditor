@@ -175,8 +175,7 @@ sum-01,demo,17,1,true
 
 如果编程助手支持子 Agent，复核会交给另一个 Agent 在新会话中独立完成。否则，同一个 Agent 会分两轮完成审查。报告第 6 节会说明实际复核方式。
 
-<details>
-<summary>五类缺陷和对应的证据</summary>
+### 五类缺陷和对应的证据
 
 | 类别 | 问题 |
 | --- | --- |
@@ -189,8 +188,6 @@ sum-01,demo,17,1,true
 审查结束后，打开报告旁边的 `audit.json`。标记为 `observed` 的问题有具体提交和评分记录可查。标记为 `source` 的问题可以直接从题目和评分规则中确认。题目较多时，每批最多审查五道，最后汇总成一份报告。
 
 [审查指南](skills/benchauditor/SKILL.md#workflow) · [运行记录解读](skills/benchauditor/references/trace-signals.md) · [误判排查](skills/benchauditor/references/false-positive-guards.md)
-
-</details>
 
 ## 报告预览
 

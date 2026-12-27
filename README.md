@@ -178,8 +178,7 @@ The **Hunter** makes each concern testable by identifying the rule, the submissi
 
 When the host supports subagents, a separate Judge reviews the evidence in a fresh session. Otherwise, one agent performs both passes. Section 6 of the report records which approach was used.
 
-<details>
-<summary>Five kinds of defects and the evidence behind them</summary>
+### Five kinds of defects and the evidence behind them
 
 | Code | What went wrong |
 | --- | --- |
@@ -192,8 +191,6 @@ When the host supports subagents, a separate Judge reviews the evidence in a fre
 In a new review, open `audit.json` beside the report. An `observed` finding points to a graded submission. A `source` finding follows directly from the task files and scoring rules. The agent reviews up to five tasks at a time and combines the results into one report.
 
 [Review protocol](skills/benchauditor/SKILL.md#workflow) · [Evidence guide](skills/benchauditor/references/trace-signals.md) · [Checks against false positives](skills/benchauditor/references/false-positive-guards.md)
-
-</details>
 
 ## Report preview
 
