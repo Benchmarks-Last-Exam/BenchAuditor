@@ -43,12 +43,15 @@ def sections(path):
     return prose, [(lang.strip(), body.strip()) for lang, body in fences.findall(text)]
 
 
+def heading_text(heading):
+    return html.unescape(re.sub(r"<[^>]+>", "", heading)).strip()
+
+
 def anchors(path):
     text, _ = sections(path)
     ids = set(re.findall(r"""\b(?:id|name)=["']([^"']+)["']""", text))
     for heading in re.findall(r"^#{1,6} +(.+)$", text, re.M):
-        heading = re.sub(r"<[^>]+>", "", heading).strip()
-        slug = re.sub(r"[^\w -]", "", html.unescape(heading).lower()).replace(" ", "-")
+        slug = re.sub(r"[^\w -]", "", heading_text(heading).lower()).replace(" ", "-")
         anchor = slug
         suffix = 0
         while anchor in ids:
@@ -78,7 +81,7 @@ def check_links(path, text, translation):
 def read_examples(filename, translation):
     path = ROOT / filename
     text, blocks = sections(path)
-    title = re.sub(r"<[^>]+>", "", text.splitlines()[0])
+    title = heading_text(text.partition("\n")[0])
     check(title.split() == ["#", "BenchAuditor"], f"{filename}: check the project title")
     check_links(path, text, translation)
     agents = re.findall(r"^\|.*?`-a ([a-z-]+)`", text, re.M)
