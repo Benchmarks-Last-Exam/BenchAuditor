@@ -31,8 +31,10 @@ Why did a correct answer lose points? How did a submission earn full credit whil
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/method-en-mobile.svg">
-  <img src="docs/method-en.svg" alt="The Hunter looks for submissions affected by a grading rule and traces unexpected scores back to the rules. The Judge checks for later corrections or deductions elsewhere, then confirms, dismisses or leaves each finding open." width="100%">
+  <img src="docs/method-en.svg" alt="BLE audit workflow. Compare the task, environment and verifier. Trace evidence both ways, challenge proposed refusals and assign a task verdict. Human reviewers resolve disputes." width="100%">
 </picture>
+
+[Open the full diagram](docs/method-en.svg) · Adapted from Figure 1 of the BLE paper. The research team conducts [controlled experiments](#research-background) and reviews disputed cases separately.
 
 1. **Follow the evidence both ways.** Find submissions that triggered a questionable rule. Work backward from unexpected scores to uncover hidden requirements.
 2. **Trace the score.** Match the final submission to the score breakdown from the same run. Look at individual checks to see what the overall score hides.
@@ -203,7 +205,7 @@ Start with the **revision, task count and evidence** in sections 1–2 of `audit
 | [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU training](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> The grader and a passing run are missing. The reviewer can’t verify that the task is scored correctly. |
 | [![Accepted](docs/badges/accepted.svg)](skills/benchauditor/examples/sample-report.md#accepted) &nbsp; **[Integer sum](skills/benchauditor/examples/mini-bench/tasks/task-clean-sum/input.txt)** <br> The submission was **17**. The values add up to 17 and the [receipt](skills/benchauditor/examples/mini-bench/traces/task-clean-sum/verifier/reward.json) confirms a pass. |
 
-The [method diagram](#how-benchauditor-finds-errors) shows how each finding is resolved. Verdicts apply to **tasks**. A model can fail a sound task. A confirmed scoring defect warrants **Refused**. **Accepted** requires a verified passing run for that revision and no material concerns. If missing evidence is the only obstacle, the verdict is **Doubtful / Unverified**.
+The three verdicts in the [method diagram](#how-benchauditor-finds-errors) apply to **tasks**. A model can fail a sound task. A confirmed scoring defect warrants **Refused**. **Accepted** requires a verified passing run for that revision and no material concerns. If missing evidence is the only obstacle, the verdict is **Doubtful / Unverified**.
 
 [Full report](skills/benchauditor/examples/sample-report.md) · [Structured findings](skills/benchauditor/examples/mini-bench/audit.json) · [Review the original files](skills/benchauditor/examples/mini-bench/)
 

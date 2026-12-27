@@ -31,8 +31,10 @@
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/method-zh-mobile.svg">
-  <img src="docs/method-zh.svg" alt="初审从规则核查提交，也从得分反查规则。复核时检查模型是否在提交前改正了错误、其他检查项是否已扣分，再逐项确认问题、排除疑点或暂时存疑。" width="100%">
+  <img src="docs/method-zh.svg" alt="BLE 审查流程。对照任务规范、执行环境与验证器，从评分规则和真实提交双向取证，复核拟拒绝的任务。逐题判为通过、存疑或拒绝，争议案例交由人工复核。" width="100%">
 </picture>
+
+[查看完整流程图](docs/method-zh.svg) · 改绘自 BLE 论文图 1。[受控实验](#研究背景)和争议案例的人工复核由研究团队另行开展。
 
 1. **双向取证**　从可疑的评分规则查到具体提交，再从异常得分反查题目没写明的要求。
 2. **追踪得分**　对照同一次运行的最终提交和分项得分，查清哪些扣分被总分掩盖了。
@@ -200,7 +202,7 @@ sum-01,demo,17,1,true
 | [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU 训练](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> 缺少评分器和通过记录，暂时无法核实评分是否可靠。 |
 | [![Accepted](docs/badges/accepted.svg)](skills/benchauditor/examples/sample-report.md#accepted) &nbsp; **[整数求和](skills/benchauditor/examples/mini-bench/tasks/task-clean-sum/input.txt)** <br> 模型提交了 **17**。输入之和确实是 17，[评分记录](skills/benchauditor/examples/mini-bench/traces/task-clean-sum/verifier/reward.json)也确认通过。 |
 
-[方法图](#benchauditor-的审查方法)中的三种结果针对单个疑点，报告里的最终判定针对**整道题**。即使模型答错了，题目也可能完全合理。确认存在影响评分的缺陷时，判为 **Refused**。只有核实了同一版本的通过记录，且没有实质疑点，才能判为 **Accepted**。如果只是缺少证据，报告会标为 **Doubtful / Unverified**。
+[方法图](#benchauditor-的审查方法)右侧的三种判定针对**整道题**。即使模型答错了，题目也可能完全合理。确认存在影响评分的缺陷时，判为 **Refused**。只有核实了同一版本的通过记录，且没有实质疑点，才能判为 **Accepted**。如果只是缺少证据，报告会标为 **Doubtful / Unverified**。
 
 [完整示例报告](skills/benchauditor/examples/sample-report.md) · [结构化结论](skills/benchauditor/examples/mini-bench/audit.json) · [原始文件](skills/benchauditor/examples/mini-bench/)
 
