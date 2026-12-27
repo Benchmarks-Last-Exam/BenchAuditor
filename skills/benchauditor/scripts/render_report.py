@@ -70,8 +70,8 @@ def render_markdown(data: dict[str, Any]) -> str:
         "",
         "## 1. Executive Summary",
         "",
-        "Each verdict describes a benchmark task. Accepted means a passing run was checked and no material issue remains. "
-        "Doubtful means a question or evidence gap remains. Refused means the review established a material defect.",
+        "Each verdict describes a benchmark task. Accepted means grader execution was verified (pass-verified, continuous-scored, or fail-only-verified under strict guards) and no material issue remains. "
+        "Doubtful means an unresolved defect concern remains, or required evidence is missing (Doubtful / Unverified means missing evidence, not a confirmed defect). Refused means the review established a material defect.",
         "",
         f"Scope Mode: {scope_mode}. " + {
             "mixed": "Some tasks have matching runs. Others were reviewed from source files alone.",
@@ -165,13 +165,14 @@ def render_markdown(data: dict[str, Any]) -> str:
         lines.extend([
             "### Accepted",
             "",
-            "| Task ID | Execution Receipt | Summary |",
-            "| --- | --- | --- |",
+            "| Task ID | Evidence Basis | Execution Receipt | Summary |",
+            "| --- | --- | --- | --- |",
         ])
         for t in acc_tasks:
+            basis = _cell_safe(t.get("evidence_basis") or "pass-verified")
             receipt = _cell_safe(t.get("execution_receipt", ""))
             summary = _cell_safe(t.get("summary", ""))
-            lines.append(f"| `{_cell_safe(t['task_id'])}` | `{receipt}` | {summary} |")
+            lines.append(f"| `{_cell_safe(t['task_id'])}` | `{basis}` | `{receipt}` | {summary} |")
         lines.append("")
 
     lines.extend(["## 6. Audit Boundaries", "", f"- **Counter-Review**: {counter_review}"])

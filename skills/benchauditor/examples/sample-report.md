@@ -2,7 +2,7 @@
 
 ## 1. Executive Summary
 
-Each verdict describes a benchmark task. Accepted means a passing run was checked and no material issue remains. Doubtful means a question or evidence gap remains. Refused means the review established a material defect.
+Each verdict describes a benchmark task. Accepted means grader execution was verified (pass-verified, continuous-scored, or fail-only-verified under strict guards) and no material issue remains. Doubtful means an unresolved defect concern remains, or required evidence is missing (Doubtful / Unverified means missing evidence, not a confirmed defect). Refused means the review established a material defect.
 
 Scope Mode: Mixed. Some tasks have matching runs. Others were reviewed from source files alone.
 
@@ -53,9 +53,9 @@ Tags identify where the issue arises (Input, Evaluator or a missing-evidence Blo
 
 ### Accepted
 
-| Task ID | Execution Receipt | Summary |
-| --- | --- | --- |
-| `task-clean-sum` | `examples/mini-bench/traces/task-clean-sum/verifier/reward.json` | The input sums to 17. The submitted answer is 17, the verifier checks that exact sum and the receipt awards full credit. |
+| Task ID | Evidence Basis | Execution Receipt | Summary |
+| --- | --- | --- | --- |
+| `task-clean-sum` | `pass-verified` | `examples/mini-bench/traces/task-clean-sum/verifier/reward.json` | The input sums to 17. The submitted answer is 17, the verifier checks that exact sum and the receipt awards full credit. |
 
 ## 6. Audit Boundaries
 

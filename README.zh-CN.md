@@ -202,7 +202,7 @@ sum-01,demo,17,1,true
 | [![Doubtful](docs/badges/doubtful.svg)](skills/benchauditor/examples/sample-report.md#doubtful) &nbsp; **[GPU 训练](skills/benchauditor/examples/mini-bench/tasks/task-unrun-gpu/prompt.txt)** <br> 缺少评分器和通过记录，暂时无法核实评分是否可靠。 |
 | [![Accepted](docs/badges/accepted.svg)](skills/benchauditor/examples/sample-report.md#accepted) &nbsp; **[整数求和](skills/benchauditor/examples/mini-bench/tasks/task-clean-sum/input.txt)** <br> 模型提交了 **17**。输入之和确实是 17，[评分记录](skills/benchauditor/examples/mini-bench/traces/task-clean-sum/verifier/reward.json)也确认通过。 |
 
-[方法图](#benchauditor-的审查方法)右侧的三种判定针对**整道题**。即使模型答错了，题目也可能完全合理。确认存在影响评分的缺陷时，判为 **Refused**。只有核实了同一版本的通过记录，且没有实质疑点，才能判为 **Accepted**。如果只是缺少证据，报告会标为 **Doubtful / Unverified**。
+[方法图](#benchauditor-的审查方法)右侧的三种判定针对**整道题**。即使模型答错了，题目也可能完全合理。确认存在影响评分的缺陷时，判为 **Refused**。判为 **Accepted** 需要核实同一版本的有效评分执行且无实质疑点，并显式标明 `evidence_basis`（`pass-verified` 表示已核验模型或参考解通过记录；`continuous-scored` 表示无二值及格线的连续/部分得分任务已实证评分；`fail-only-verified` 表示无通过记录但满足全部四条严苛失败归因门槛；纯源码审查绝不判 Accepted）。**Doubtful / Unverified** 不表示题目存在缺陷，仅表示缺少完成核验所需的运行或参考解回执，补齐对应回执即可定档。
 
 [完整示例报告](skills/benchauditor/examples/sample-report.md) · [结构化结论](skills/benchauditor/examples/mini-bench/audit.json) · [原始文件](skills/benchauditor/examples/mini-bench/)
 

@@ -1352,5 +1352,98 @@ class TestRunFactsValidation(unittest.TestCase):
             self.assertEqual(ok_errs, [])
 
 
+class TestEvidenceBasis(unittest.TestCase):
+    def _make_base(self, root: pathlib.Path, *, basis: str, receipt_obj: dict, scope_mode: str = "Trace-Backed", add_run_facts: bool = False):
+        (root / "tasks" / "t1").mkdir(parents=True)
+        (root / "tasks" / "t1" / "grader.py").write_text("assert True\n", encoding="utf-8")
+        (root / "runs" / "t1").mkdir(parents=True)
+        (root / "runs" / "t1" / "grade.json").write_text(json.dumps(receipt_obj), encoding="utf-8")
+        (root / "task_ids.json").write_text(json.dumps(["t1"]), encoding="utf-8")
+        (root / "candidates.json").write_text(json.dumps({"t1": []}), encoding="utf-8")
+        if add_run_facts:
+            (root / "run_facts.json").write_text(json.dumps({
+                "t1": [{
+                    "gate": "tasks/t1/grader.py:1",
+                    "submitted_excerpt": "runs/t1/grade.json:1",
+                    "expected_or_error": "threshold missed",
+                }]
+            }), encoding="utf-8")
+        audit = {
+            "benchmark": "EB-Test",
+            "version": "v1",
+            "scope_mode": scope_mode,
+            "trace_sources": ["runs/t1/grade.json"],
+            "counter_review_method": "Fresh subagent Judge.",
+            "boundaries": ["Synthetic unit test."],
+            "tasks": [{
+                "task_id": "t1",
+                "verdict": "Accepted",
+                "category": "None",
+                "evidence_basis": basis,
+                "execution_receipt": "runs/t1/grade.json",
+                "finding_reviews": [],
+                "summary": "Verified grader execution on matching attempt.",
+            }],
+        }
+        ap = root / "audit.json"
+        ap.write_text(json.dumps(audit), encoding="utf-8")
+        return ap
+
+    def test_rejects_invalid_evidence_basis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ap = self._make_base(root, basis="guessed", receipt_obj={"task_id": "t1", "passed": True})
+            errs = lint_report.lint_audit_json(json.loads(ap.read_text(encoding="utf-8")))
+            self.assertTrue(any("evidence_basis" in e for e in errs), errs)
+
+    def test_pass_verified_rejects_failed_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ap = self._make_base(root, basis="pass-verified", receipt_obj={"task_id": "t1", "passed": False, "score": 0.0})
+            rc = render_report.main([str(ap), "--out", str(root / "r.md"), "--evidence-root", str(root)])
+            self.assertEqual(rc, 1)
+
+    def test_continuous_scored_accepts_non_binary_receipt_and_renders_basis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ap = self._make_base(root, basis="continuous-scored", receipt_obj={"task_id": "t1", "score": 0.68})
+            rp = root / "r.md"
+            rc = render_report.main([str(ap), "--out", str(rp), "--evidence-root", str(root)])
+            self.assertEqual(rc, 0)
+            md = rp.read_text(encoding="utf-8")
+            self.assertIn("| `t1` | `continuous-scored` | `runs/t1/grade.json` |", md)
+            self.assertEqual(lint_report.main([str(rp), "--audit-json", str(ap), "--evidence-root", str(root)]), 0)
+            # Tampering basis in report must fail lint
+            tampered = rp.with_name("bad.md")
+            tampered.write_text(md.replace("`continuous-scored`", "`pass-verified`"), encoding="utf-8")
+            self.assertEqual(lint_report.main([str(tampered), "--audit-json", str(ap), "--evidence-root", str(root)]), 1)
+
+    def test_fail_only_verified_requires_run_facts_and_accepts_graded_fail_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ap = self._make_base(root, basis="fail-only-verified", receipt_obj={"task_id": "t1", "passed": False, "score": 0.0}, add_run_facts=False)
+            # Missing run_facts must fail
+            rc_missing = render_report.main([str(ap), "--out", str(root / "r1.md"), "--evidence-root", str(root)])
+            self.assertEqual(rc_missing, 1)
+            # Adding valid run_facts clears the check
+            (root / "run_facts.json").write_text(json.dumps({
+                "t1": [{
+                    "gate": "tasks/t1/grader.py:1",
+                    "submitted_excerpt": "runs/t1/grade.json:1",
+                    "expected_or_error": "threshold missed",
+                }]
+            }), encoding="utf-8")
+            rc_ok = render_report.main([str(ap), "--out", str(root / "r2.md"), "--evidence-root", str(root)])
+            self.assertEqual(rc_ok, 0)
+
+    def test_source_only_still_blocks_all_evidence_bases(self):
+        for basis in lint_report.VALID_EVIDENCE_BASES:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                ap = self._make_base(root, basis=basis, receipt_obj={"task_id": "t1", "score": 0.5}, scope_mode="Source-Only", add_run_facts=True)
+                errs = lint_report.lint_audit_json(json.loads(ap.read_text(encoding="utf-8")))
+                self.assertTrue(any("Source-Only" in e for e in errs), (basis, errs))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)

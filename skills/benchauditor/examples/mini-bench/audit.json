@@ -16,6 +16,7 @@
       "task_id": "task-clean-sum",
       "verdict": "Accepted",
       "category": "None",
+      "evidence_basis": "pass-verified",
       "execution_receipt": "examples/mini-bench/traces/task-clean-sum/verifier/reward.json",
       "finding_reviews": [],
       "summary": "The input sums to 17. The submitted answer is 17, the verifier checks that exact sum and the receipt awards full credit."

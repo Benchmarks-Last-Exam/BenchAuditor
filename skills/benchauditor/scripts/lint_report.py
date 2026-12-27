@@ -45,6 +45,7 @@ LOCAL_HOME_PATTERNS = [
 ]
 
 VALID_VERDICTS = ("Accepted", "Doubtful", "Refused")
+VALID_EVIDENCE_BASES = ("pass-verified", "continuous-scored", "fail-only-verified")
 VALID_CATEGORIES = ("None", "C1", "C2", "C3", "C4", "C5", "Unverified")
 VALID_SCOPE_MODES = ("trace-backed", "source-only", "mixed")
 VALID_FINDING_STATUSES = ("confirmed", "unresolved", "dismissed")
@@ -156,6 +157,13 @@ def lint_audit_json(data: Any) -> list[str]:
                 errors.append(f"audit.json task `{tid}` cannot be Accepted in Source-Only scope")
             if cat != "None":
                 errors.append(f"audit.json Accepted task `{tid}` must have category 'None' (got {cat!r})")
+            if "evidence_basis" in t and t.get("evidence_basis") is not None:
+                eb = str(t.get("evidence_basis", "")).strip()
+                if eb not in VALID_EVIDENCE_BASES:
+                    errors.append(
+                        f"audit.json Accepted task `{tid}` invalid `evidence_basis`: {eb!r} "
+                        f"(expected one of {VALID_EVIDENCE_BASES})"
+                    )
             raw_rec = t.get("execution_receipt")
             receipt = raw_rec.strip() if isinstance(raw_rec, str) else ""
             low_rec = receipt.lower().strip(" .`*_")
@@ -457,12 +465,25 @@ def lint_report_against_audit_json(text: str, data: dict[str, Any]) -> list[str]
                     errors.append(f"Accepted task `{tid}` in report Section 5 is not Accepted in audit.json")
                 for tid in sorted(expected_acc - found_acc):
                     errors.append(f"Accepted task `{tid}` in audit.json is missing from report Section 5 Accepted table")
-                receipt_map = {_strip_md(row[0]): _strip_md(row[1]) for row in acc_rows if len(row) > 1}
+                has_basis_col = any(len(row) >= 4 for row in acc_rows)
+                receipt_map = {
+                    _strip_md(row[0]): _strip_md(row[2] if has_basis_col else row[1])
+                    for row in acc_rows
+                    if len(row) > (2 if has_basis_col else 1)
+                }
+                basis_map = {
+                    _strip_md(row[0]): _strip_md(row[1])
+                    for row in acc_rows
+                    if has_basis_col and len(row) > 1
+                }
                 for t in tasks:
                     if isinstance(t, dict) and t.get("verdict") == "Accepted":
                         tid = str(t.get("task_id", "")).strip()
                         if receipt_map.get(tid) != str(t.get("execution_receipt", "")).strip():
                             errors.append(f"Accepted task {tid}: receipt differs between report and audit.json")
+                        expected_basis = str(t.get("evidence_basis") or "pass-verified").strip()
+                        if has_basis_col and basis_map.get(tid) != expected_basis:
+                            errors.append(f"Accepted task {tid}: evidence_basis differs between report and audit.json")
     return errors
 
 
@@ -819,6 +840,13 @@ def lint_inputs(audit_path, audit, candidates_path=None, ids_path=None, run_fact
     rf_explicit = run_facts_path is not None
     rf_path = run_facts_path or audit_path.with_name("run_facts.json")
     required_rf = _tasks_requiring_run_facts(audit_path, audit, scoped_ids)
+    if isinstance(audit, dict) and isinstance(audit.get("tasks"), list):
+        for t in audit["tasks"]:
+            if isinstance(t, dict) and str(t.get("verdict", "")).strip() == "Accepted":
+                if str(t.get("evidence_basis", "")).strip() == "fail-only-verified":
+                    ftid = str(t.get("task_id", "")).strip()
+                    if ftid in scoped_ids:
+                        required_rf.add(ftid)
     if rf_explicit or rf_path.exists():
         try:
             rf_data = strict_json(rf_path.read_text(encoding="utf-8-sig"))
@@ -865,8 +893,9 @@ def load_checked(args):
         ref = task["execution_receipt"].strip()
         refs = re.split(r"(?<=\d) and (?=\S+/)", ref)
         for item in refs:
+            basis = str(task.get("evidence_basis") or "pass-verified").strip()
             try:
-                status = check_receipt(item, tid, roots)
+                status = check_receipt(item, tid, roots, require_pass=(basis == "pass-verified"))
                 if status == "remote":
                     print(f"Note: {tid} remote receipt was not fetched.", file=sys.stderr)
                 elif status == "large":
