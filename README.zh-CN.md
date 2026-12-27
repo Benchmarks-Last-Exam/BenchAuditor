@@ -30,8 +30,8 @@
 正确的解答为什么会丢分？漏掉关键步骤的提交，又是怎么拿到满分的？
 
 <picture>
-  <source media="(max-width: 640px)" srcset="docs/method-zh-mobile.webp">
-  <img src="docs/method-zh.webp" alt="金色箭头从评分规则指向触发规则的提交，蓝色箭头从得分反查规则。复核者寻找反证，逐项确认问题、排除疑点或暂时存疑。" width="100%">
+  <source media="(max-width: 640px)" srcset="docs/method-zh-mobile.svg">
+  <img src="docs/method-zh.svg" alt="初审从规则核查提交，也从得分反查规则。复核时检查模型是否在提交前改正了错误、其他检查项是否已扣分，再逐项确认问题、排除疑点或暂时存疑。" width="100%">
 </picture>
 
 1. **双向取证**　从可疑的评分规则查到具体提交，再从异常得分反查题目没写明的要求。

@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="448" height="416" viewBox="0 0 448 416" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">双向取证与反证复核</title>
+  <desc id="desc">初审从评分规则查找相关提交，也从得分反查规则。复核时检查错误是否已在提交前修正、是否已被其他检查项扣分，再逐项确认、排除或保留疑点。</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 20px; fill: #172433 }
+    .paper { fill: #f7f9fb }
+    .heading { font-size: 22px; font-weight: 650 }
+    .role { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 17px; fill: #536374 }
+    .label, .outcomes text { font-size: 19px; font-weight: 600 }
+    .note { font-size: 20px; fill: #435266 }
+    .route { font-size: 18px; font-weight: 550 }
+    .blue { fill: #1858ad }
+    .teal { fill: #00756d }
+    .icon, .line, .outcomes path { fill: none; stroke-linecap: round; stroke-linejoin: round }
+    .icon { stroke: #273a50; stroke-width: 2.6 }
+    .line { stroke: #687a90; stroke-width: 2 }
+    .rule { stroke: #cbd5df; stroke-width: 1.2 }
+    .blue-line { stroke: #2666bd }
+    .teal-line { stroke: #007d74 }
+    .outcomes path { stroke-width: 2.8 }
+    .check { stroke: #087762 }
+    .cross { stroke: #64758a }
+    .open { stroke: #995e09 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #edf2f7 }
+      .paper { fill: #151b23 }
+      .role, .note { fill: #b8c4d2 }
+      .rule { stroke: #3e4b5c }
+      .line, .cross { stroke: #97a9bc }
+      .icon { stroke: #d5dfec }
+      .blue { fill: #91c7ff }
+      .teal { fill: #68dace }
+      .blue-line { stroke: #83bdff }
+      .teal-line, .check { stroke: #61d3c5 }
+      .open { stroke: #f4be73 }
+    }
+  </style>
+
+  <rect class="paper" width="448" height="416" rx="8"/>
+  <g transform="translate(24 34)">
+    <text class="heading">双向取证</text>
+    <text x="400" class="role" text-anchor="end">Hunter</text>
+    <path class="rule" d="M0 14H400"/>
+  </g>
+  <g transform="translate(24 242)">
+    <text class="heading">反证复核</text>
+    <text x="400" class="role" text-anchor="end">Judge</text>
+    <path class="rule" d="M0 14H400"/>
+  </g>
+
+  <!-- Read from a grading rule to a run, and from a score back to the rule. -->
+  <g text-anchor="middle">
+    <g transform="translate(80 111)">
+      <g class="icon" aria-hidden="true">
+        <path d="M-18 -25H8L19 -14V25H-18Z M7 -25V-13H19"/>
+        <path class="blue-line" d="M-10-5H10M-10 4H4M-10 13H10"/>
+      </g>
+      <text class="label" y="56">评分规则</text>
+    </g>
+    <g transform="translate(368 111)">
+      <g class="icon" aria-hidden="true">
+        <rect x="-22" y="-22" width="44" height="44" rx="4"/>
+        <path d="M-21-11H21"/>
+        <path class="teal-line" d="M-12 12V3M0 12V-3M12 12V7" stroke-width="4.5"/>
+    </g>
+      <text class="label" y="56">运行记录</text>
+    </g>
+    <g transform="translate(224 111)">
+      <text class="route blue" y="-34">按规则核查提交</text>
+      <path class="line blue-line" d="M-102-17H102l-10-6m10 6-10 6"/>
+      <path class="line teal-line" d="M102 17H-102l10-6m-10 6 10 6"/>
+      <text class="route teal" y="46">从得分反查规则</text>
+    </g>
+  </g>
+
+  <!-- The Judge tests each finding against the original evidence. -->
+  <path class="line" d="M368 180V192Q368 199 361 199H257M191 199H91Q84 199 84 206V214l-5-8m5 8 5-8"/>
+  <text x="224" y="205" text-anchor="middle" class="note">疑点</text>
+  <g text-anchor="middle" transform="translate(132 330)">
+    <text class="label" y="-29">寻找其他解释</text>
+    <text class="note" y="7">提交前已改正？</text>
+    <text class="note" y="37">其他检查已扣分？</text>
+  </g>
+  <path class="line" d="M245 330H282M267 330V288q0-7 7-7H282M267 330V372q0 7 7 7H282"/>
+  <g transform="translate(302 330)" class="outcomes">
+    <g transform="translate(0 -49)">
+      <path class="check" d="M-8 0L-2 6L9-6"/>
+      <text x="20" y="7">确认问题</text>
+    </g>
+    <path class="cross" d="M-6-6L6 6M6-6L-6 6"/>
+    <text x="20" y="7">排除疑点</text>
+    <g transform="translate(0 49)">
+      <path class="open" d="M-5-4C-5-11 6-11 6-5C6 0 0-1 0 4M0 9V9.3"/>
+      <text x="20" y="7">暂时存疑</text>
+    </g>
+  </g>
+</svg>

@@ -30,8 +30,8 @@ Start with the task files and grading code. Add a model’s submission and its g
 Why did a correct answer lose points? How did a submission earn full credit while skipping a required step?
 
 <picture>
-  <source media="(max-width: 640px)" srcset="docs/method-en-mobile.webp">
-  <img src="docs/method-en.webp" alt="A gold arrow leads from grading rules to affected runs. A blue arrow traces scores back to the rules. The reviewer tests other explanations and marks each finding as confirmed, dismissed or unresolved." width="100%">
+  <source media="(max-width: 640px)" srcset="docs/method-en-mobile.svg">
+  <img src="docs/method-en.svg" alt="The Hunter looks for submissions affected by a grading rule and traces unexpected scores back to the rules. The Judge checks for later corrections or deductions elsewhere, then confirms, dismisses or leaves each finding open." width="100%">
 </picture>
 
 1. **Follow the evidence both ways.** Find submissions that triggered a questionable rule. Work backward from unexpected scores to uncover hidden requirements.
