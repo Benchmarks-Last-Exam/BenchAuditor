@@ -52,6 +52,8 @@ Equally valid solutions should earn equal credit. Errors that change the outcome
 
 Use Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, OpenCode or another agent that supports skills. It needs to read and write files and run **Python 3.10+**. The scripts use only the standard library.
 
+We recommend running BenchAuditor with a compatible agent harness and a model suited to long-running tasks and subagent delegation, such as GPT-Astra 6.3, Gemini Neon or Claude Opus 5.X.
+
 ### 1. Install in your project
 
 Run the [skills CLI](https://github.com/vercel-labs/skills) from your project root. You’ll need Node.js 22.20+ and Git access to this repository. You can also [install without Node.js](#installation-and-updates).

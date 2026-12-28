@@ -54,6 +54,8 @@ BenchAuditor 是 [Benchmarks’ Last Exam（BLE）](https://benchmarks-last-exam
 
 你可以在 Claude Code、Cursor、Codex、Gemini CLI、GitHub Copilot、OpenCode 等支持 Skill 的编程助手中使用 BenchAuditor。助手需要能读写文件并运行 **Python 3.10 或更高版本**。脚本只用 Python 标准库。
 
+我们建议使用具有较强长程工作能力和子线程（Subagent）调用能力的模型（如 GPT-Astra 6.3、Gemini Neon 或 Claude Opus 5.X），搭配兼容的 Harness 运行 BenchAuditor。
+
 ### 1. 在项目中安装
 
 在项目根目录运行以下命令。[Skills CLI](https://github.com/vercel-labs/skills) 需要 Node.js 22.20 或更高版本，以及本仓库的 Git 访问权限。也可以[手动安装](#安装与更新)，无需 Node.js。
