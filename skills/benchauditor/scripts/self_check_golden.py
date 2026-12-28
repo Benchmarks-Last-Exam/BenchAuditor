@@ -1659,7 +1659,10 @@ class TestReleaseIntegrityFixes(unittest.TestCase):
             self.assertEqual(res["total_trials"], 2)
             # Wrapper dossier retains linked child receipt path
             wrapper_row = next(r for r in res["artifact_dossier"] if r["receipt"].endswith("verifier-result.json"))
-            self.assertTrue(any(a.endswith("task/result.json") for a in wrapper_row["artifacts"]), wrapper_row)
+            self.assertTrue(
+                any(a.replace("\\", "/").endswith("task/result.json") for a in wrapper_row["artifacts"]),
+                wrapper_row,
+            )
 
 
 if __name__ == "__main__":
