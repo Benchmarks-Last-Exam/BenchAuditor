@@ -1861,6 +1861,32 @@ class TestReleaseIntegrityFixes(unittest.TestCase):
         finally:
             csv.field_size_limit(orig_limit)
 
+    def test_scan_skips_bundled_benchauditor_examples_on_project_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Installed BenchAuditor skill with bundled example run
+            ba_dir = root / ".agents" / "skills" / "benchauditor"
+            demo_trace = ba_dir / "examples" / "mini-bench" / "traces" / "demo-task" / "verifier"
+            demo_trace.mkdir(parents=True)
+            (ba_dir / "SKILL.md").write_text("---\nname: benchauditor\n---\n", encoding="utf-8")
+            (demo_trace / "reward.txt").write_text("1.0\n", encoding="utf-8")
+            # Unrelated skill examples dir must NOT be skipped
+            other_dir = root / "other-pkg"
+            other_trace = other_dir / "examples" / "other-task" / "verifier"
+            other_trace.mkdir(parents=True)
+            (other_dir / "SKILL.md").write_text("---\nname: other-skill\n---\n", encoding="utf-8")
+            (other_trace / "reward.txt").write_text("1.0\n", encoding="utf-8")
+            # Real project run
+            proj_trace = root / "runs" / "proj-task" / "verifier"
+            proj_trace.mkdir(parents=True)
+            (proj_trace / "reward.txt").write_text("1.0\n", encoding="utf-8")
+
+            res_root = scan_traces.scan_harbor_tree(root, threshold=1.0, full_score=1.0)
+            self.assertEqual(sorted(r["task_id"] for r in res_root["tasks"]), ["other-task", "proj-task"])
+            # Explicitly targeting the bundled examples dir still scans the demo run
+            res_demo = scan_traces.scan_harbor_tree(ba_dir / "examples" / "mini-bench" / "traces", threshold=1.0, full_score=1.0)
+            self.assertEqual([r["task_id"] for r in res_demo["tasks"]], ["demo-task"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)

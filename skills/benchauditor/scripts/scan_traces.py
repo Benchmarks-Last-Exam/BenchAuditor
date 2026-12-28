@@ -364,6 +364,20 @@ def _linked_child_receipts(receipt_path: pathlib.Path, data: dict[str, Any], roo
     return refs
 
 
+def _is_bundled_benchauditor_examples(path: pathlib.Path) -> bool:
+    """Return True only for BenchAuditor's own bundled examples/ dir beside its SKILL.md."""
+    if path.name != "examples":
+        return False
+    skill_md = path.parent / "SKILL.md"
+    if not skill_md.is_file():
+        return False
+    try:
+        head = skill_md.read_bytes()[:512].decode("utf-8-sig", errors="ignore")
+    except OSError:
+        return False
+    return "name: benchauditor" in head.lower()
+
+
 def _run_files(root, names, allowed, warnings):
     # Prefer real directories over aliases. Resolve each directory only once.
     pending = deque([root])
@@ -392,6 +406,8 @@ def _run_files(root, names, allowed, warnings):
                         skipped += 1
                         continue
                 if path.is_dir():
+                    if _is_bundled_benchauditor_examples(path):
+                        continue
                     (pending.appendleft if link else pending.append)(path)
                 elif (path.name in names or path.suffix in (".patch", ".diff")) and path.is_file():
                     files.add(path)
