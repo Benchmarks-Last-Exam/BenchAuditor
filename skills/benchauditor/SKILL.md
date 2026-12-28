@@ -5,7 +5,7 @@ description: >-
   requirements, missing checks and answer leaks. Compare task instructions,
   grading code and existing runs to produce a report with evidence for each task.
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
 ---
 
 # BenchAuditor
@@ -67,7 +67,7 @@ If the target itself cannot be identified, clarify only the target. Never silent
 
 ### 2. Index existing evidence
 
-Set `SKILL` to this directory, `OUT` to the chosen output directory and `TRACES` to a run directory, JSONL or CSV file. If no runs are accessible, skip this command and review the available source. For multiple inputs, keep separate numbered summaries.
+Set `SKILL` to this directory, `OUT` to the chosen output directory and `TRACES` to a run directory, JSONL or CSV file. If no runs are accessible, skip this command and review the available source. For multiple inputs, keep separate numbered summaries (`trace_summary_1.json`, `trace_summary_2.json`, ...); `render_report.py`, `lint_report.py` and `review_batches.py` automatically combine all `trace_summary*.json` files beside the output (or in the parent directory for split batches) and also accept repeatable `--trace-summary PATH`.
 
 ```bash
 python3 "$SKILL/scripts/scan_traces.py" "$TRACES" --task-ids "$OUT/task_ids.json" --out "$OUT/trace_summary.json"

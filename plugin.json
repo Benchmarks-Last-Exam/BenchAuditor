@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "benchauditor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Check AI benchmark tasks against grading rules and existing model runs.",
   "author": { "name": "Benchmarks' Last Exam" },
   "repository": "https://github.com/Benchmarks-Last-Exam/BenchAuditor",

@@ -19,7 +19,13 @@ import math
 import pathlib
 import sys
 from collections import defaultdict, deque
-from validation import trusted_dirs
+from validation import (
+    NESTED_RECEIPT_SECTIONS,
+    PASS_FLAG_KEYS,
+    explicit_pass_flag,
+    extract_task_id,
+    trusted_dirs,
+)
 from typing import Any
 
 TASK_COL_ALIASES = ("task_name", "task_id", "taskid", "task", "instance_id", "problem_id", "question_id", "id")
@@ -123,7 +129,7 @@ def _score(data: Any, depth: int = 0) -> float | None:
     if not isinstance(data, dict):
         return _to_float(data)
     if depth < 4:
-        for key in (*REWARD_COL_ALIASES, "final_reward", "overall", "metrics", "rewards"):
+        for key in (*REWARD_COL_ALIASES, "final_reward", "overall", "metrics", "rewards", "verifier", "result", "evaluation", "value", "summary"):
             if key in data:
                 value = _score(data[key], depth + 1)
                 if value is not None:
@@ -172,6 +178,8 @@ GENERIC_RECEIPT_NAMES = (
     "native-results.json",
     "verifier.json",
     "eval_result.json",
+    "scores.json",
+    "results.json",
     "result.json",
     "summary.json",
 )
@@ -209,20 +217,84 @@ def _read_receipt(path):
         return {}, _to_float(path.read_text(encoding="utf-8-sig").strip()), None
     raw = json.loads(path.read_text(encoding="utf-8-sig"))
     data = raw if isinstance(raw, dict) else {}
-    sources = [data] + [data[k] for k in ("summary", "task") if isinstance(data.get(k), dict)]
+    sources = [data] + [data[k] for k in NESTED_RECEIPT_SECTIONS if isinstance(data.get(k), dict)]
     score = _score(raw)
     flag = None
     for source in sources:
         if score is None:
             score = _score(source)
-        for key in (*PASS_BOOL_ALIASES, "strict_pass", "all_pass"):
+        for key in PASS_FLAG_KEYS:
             if flag is None:
                 flag = _to_bool(source.get(key))
     if flag is None:
-        outcome = str(data.get("outcome", "")).upper()
-        if outcome in ("SUCCEEDED", "PASSED", "PASS", "SUCCESS", "FAILED", "FAIL"):
-            flag = outcome in ("SUCCEEDED", "PASSED", "PASS", "SUCCESS")
+        flag_info = explicit_pass_flag(data)
+        if flag_info is not None:
+            flag = flag_info[1]
     return data, score, flag
+
+
+def _extract_receipt_task_id(data: dict[str, Any]) -> str | None:
+    """Extract canonical task ID from flat or structured receipt fields (never guessing prefixes)."""
+    if not isinstance(data, dict):
+        return None
+    for key in ("task_id", "task_name", "taskid", "instance_id", "problem_id", "question_id", "task"):
+        if key in data and data[key] not in (None, ""):
+            tid = extract_task_id(data[key])
+            if tid:
+                return tid
+    return None
+
+
+def _resolve_trial_task_id(
+    trial_dir: pathlib.Path,
+    root: pathlib.Path,
+    data: dict[str, Any],
+    expected_ids: set[str] | None,
+) -> str:
+    """Resolve task ID using structured receipt identity, exact ancestor scope match, then rsplit('__', 1)."""
+    from_data = _extract_receipt_task_id(data)
+    if from_data:
+        if not expected_ids or from_data in expected_ids:
+            return from_data
+    rel = trial_dir.relative_to(root)
+    if expected_ids:
+        for part in reversed(rel.parts):
+            if part in expected_ids:
+                return part
+            stem = part.rsplit("__", 1)[0]
+            if stem in expected_ids:
+                return stem
+    if from_data:
+        return from_data
+    return (trial_dir.name or trial_dir.resolve().name).rsplit("__", 1)[0]
+
+
+def _linked_child_receipts(receipt_path: pathlib.Path, data: dict[str, Any], root: pathlib.Path, allowed) -> set[pathlib.Path]:
+    """Find any resolved receipt files explicitly referenced via *_ref / *_path / *_file pointers."""
+    refs: set[pathlib.Path] = set()
+    if not isinstance(data, dict):
+        return refs
+    sources = [data] + [data[k] for k in ("meta", "verifier", "summary", "result") if isinstance(data.get(k), dict)]
+    for src in sources:
+        for k, v in src.items():
+            if not isinstance(v, str) or not v.strip():
+                continue
+            kl = k.lower()
+            if not (kl.endswith(("_ref", "_path", "_file")) or kl in ("receipt", "result_json")):
+                continue
+            raw_ref = v.strip().replace("\\", "/")
+            if "://" in raw_ref:
+                continue
+            for base in (receipt_path.parent, root):
+                cand = (base / raw_ref) if not pathlib.PurePosixPath(raw_ref).is_absolute() else pathlib.Path(raw_ref)
+                try:
+                    real = cand.resolve(strict=True)
+                except (OSError, RuntimeError):
+                    continue
+                if real.is_file() and any(real.is_relative_to(a) for a in allowed):
+                    refs.add(real)
+                    break
+    return refs
 
 
 def _run_files(root, names, allowed, warnings):
@@ -264,7 +336,7 @@ def _run_files(root, names, allowed, warnings):
     return files
 
 
-def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_score: float | None = None, *, link_roots=()) -> dict[str, Any]:
+def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_score: float | None = None, *, link_roots=(), expected_ids: set[str] | None = None) -> dict[str, Any]:
     tasks = defaultdict(_new_entry)
     parse_errors, conflicts, artifact_dossier = [], [], []
     names = ("reward.json", "grade.json", "reward.txt", "result.txt", "ctrf.json", *GENERIC_RECEIPT_NAMES)
@@ -281,12 +353,11 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
         if f.name not in names:
             artifacts.append(str(f.relative_to(root)))
 
-    unscored_trials = defaultdict(int)
-    indexed_receipts = set()
+    # Pass 1: inspect each trial directory and select primary receipt
+    candidates_list = []
+    by_real_receipt: dict[pathlib.Path, dict[str, Any]] = {}
     for trial_dir, artifacts in sorted(artifacts_by_dir.items()):
         rel = trial_dir.relative_to(root)
-        task_id = (trial_dir.name or trial_dir.resolve().name).split("__", 1)[0]
-        model_tag = rel.parts[0] if len(rel.parts) >= 2 else "default"
         tests = []
         chosen = None
         observed = []
@@ -324,7 +395,48 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
                 if ((score is not None and prev_score is not None and score != prev_score)
                         or (flag is not None and prev_flag is not None and flag != prev_flag)):
                     conflicts.append(f"{prev.relative_to(root)} overrides conflicting {path.relative_to(root)}")
+        rec = {
+            "trial_dir": trial_dir,
+            "rel": rel,
+            "artifacts": artifacts,
+            "observed": observed,
+            "tests": tests,
+            "chosen": chosen,
+            "unscored_data": unscored_data,
+        }
+        candidates_list.append(rec)
+        if chosen is not None:
+            by_real_receipt.setdefault(chosen[0].resolve(), rec)
+
+    # Generic explicit-pointer link detection: if a wrapper receipt explicitly points via a *_ref/*_path/*_file
+    # field to another indexed child receipt in the same archive, attach the child's evidence to the wrapper
+    # instead of double-counting the same execution (retries never point to each other and stay distinct).
+    linked_children: dict[pathlib.Path, dict[str, Any]] = {}
+    parent_linked_extras: dict[pathlib.Path, list[dict[str, Any]]] = defaultdict(list)
+    for rec in candidates_list:
+        if rec["chosen"] is None:
+            continue
+        p_path, p_data, _, _ = rec["chosen"]
+        p_real = p_path.resolve()
+        for child_real in _linked_child_receipts(p_path, p_data, root, allowed):
+            if child_real != p_real and child_real in by_real_receipt and child_real not in linked_children:
+                linked_children[child_real] = rec
+                parent_linked_extras[p_real].append(by_real_receipt[child_real])
+
+    unscored_trials = defaultdict(int)
+    indexed_receipts = set()
+    for rec in candidates_list:
+        trial_dir = rec["trial_dir"]
+        rel = rec["rel"]
+        artifacts = list(rec["artifacts"])
+        observed = list(rec["observed"])
+        tests = list(rec["tests"])
+        chosen = rec["chosen"]
+        unscored_data = rec["unscored_data"]
+        model_tag = rel.parts[0] if len(rel.parts) >= 2 else "default"
+
         if chosen is None:
+            task_id = _resolve_trial_task_id(trial_dir, root, unscored_data, expected_ids)
             unscored_trials[task_id] += 1
             row = _dossier(task_id, model_tag, None, None, None, threshold, unscored_data)
             row.update(run_dir=str(rel), artifacts=artifacts + observed)
@@ -332,13 +444,30 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
             continue
         path, data, score, flag = chosen
         real_receipt = path.resolve()
+        if real_receipt in linked_children:
+            continue
         if real_receipt in indexed_receipts:
             warnings.append(f"Skipped duplicate receipt alias: {path.relative_to(root)}")
             continue
         indexed_receipts.add(real_receipt)
-        task = data.get("task") if isinstance(data.get("task"), dict) else {}
+
+        # Merge linked child artifacts and prefer structured/scope-matching task_id when available
+        child_recs = parent_linked_extras.get(real_receipt) or []
+        task_id = _resolve_trial_task_id(trial_dir, root, data, expected_ids)
+        for crec in child_recs:
+            c_path, c_data, _, _ = crec["chosen"]
+            c_rel_receipt = str(c_path.relative_to(root))
+            for item in [c_rel_receipt, *crec["artifacts"], *crec["observed"]]:
+                if item not in artifacts and item not in observed:
+                    artifacts.append(item)
+            if not tests and crec["tests"]:
+                tests = crec["tests"]
+            if expected_ids and task_id not in expected_ids:
+                c_tid = _resolve_trial_task_id(crec["trial_dir"], root, c_data, expected_ids)
+                if c_tid in expected_ids:
+                    task_id = c_tid
+
         meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
-        task_id = str(data.get("task_id") or task.get("key") or task.get("task_id") or task_id)
         model_tag = str(data.get("model") or meta.get("model") or data.get("run_key") or model_tag)
         receipt = str(path.relative_to(root))
         _record_trial(tasks[task_id], model_tag, score, flag, threshold, conflicts, receipt, full_score)
@@ -401,14 +530,21 @@ def scan_jsonl(path: pathlib.Path, threshold: float | None = None, full_score: f
                 continue
             if not first_keys:
                 first_keys = sorted(row.keys())[:15]
-            task_id = next((str(row[k]).strip() for k in TASK_COL_ALIASES if row.get(k) not in (None, "")), "")
+            task_id = _extract_receipt_task_id(row) or (str(row["id"]).strip() if row.get("id") not in (None, "") else "")
             if not task_id:
                 dropped += 1
                 parse_errors.append(f"{path.name}:{lineno}: missing task_id key")
                 continue
-            model = next((str(row[k]).strip() for k in MODEL_COL_ALIASES if row.get(k) not in (None, "")), "unknown")
+            meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+            model = next((str(row[k]).strip() for k in MODEL_COL_ALIASES if row.get(k) not in (None, "")), "") or str(meta.get("model") or "unknown").strip()
             reward_val = next((_to_float(row[k]) for k in REWARD_COL_ALIASES if k in row and row[k] not in (None, "")), None)
-            pass_val = next((_to_bool(row[k]) for k in PASS_BOOL_ALIASES if k in row and row[k] not in (None, "")), None)
+            if reward_val is None:
+                reward_val = _score(row)
+            pass_val = next((_to_bool(row[k]) for k in PASS_FLAG_KEYS if k in row and row[k] not in (None, "")), None)
+            if pass_val is None:
+                flag_info = explicit_pass_flag(row)
+                if flag_info is not None:
+                    pass_val = flag_info[1]
             ok = _record_trial(tasks[task_id], model, reward_val, pass_val, threshold, conflicts, f"{path.name}:{lineno} ({task_id})", full_score)
             if ok:
                 dossier.append(_dossier(task_id, model, f"{path.name}:{lineno}", reward_val, pass_val, threshold, row))
@@ -561,6 +697,7 @@ def _finalize(
         known_max = full_score is not None and len(rewards) == trials and max(rewards) <= full_score
         fc_rate = round(fc / trials, 4) if known_max else None
         mean_r = round(math.fsum(r / len(rewards) for r in rewards), 4) if rewards else None
+        min_r = min(rewards, default=None)
         max_r = max(rewards, default=None)
         if known_max and fc == 0:
             zero_full_credit.append(tid)
@@ -586,6 +723,7 @@ def _finalize(
                 "full_credit_passed": fc if known_max else None,
                 "full_credit_rate": fc_rate,
                 "mean_reward": mean_r,
+                "min_reward": min_r,
                 "max_reward": max_r,
                 "rewards_sample": rewards[:10],
                 "by_model": {m: (f"{v[0]}/{v[1]}" if v[1] else None) for m, v in sorted(info["models"].items())},
@@ -642,10 +780,35 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.tasks_dir and not pathlib.Path(args.tasks_dir).is_dir():
         parser.error(f"Task directory not found: {args.tasks_dir}")
+    expected_ids: set[str] | None = None
+    ids: list[str] = []
+    disk_tasks: list[str] = []
+    if args.task_ids:
+        try:
+            ids = json.loads(args.task_ids.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        if (not isinstance(ids, list) or not ids or not all(isinstance(t, str) and t.strip() and t == t.strip() for t in ids)
+                or len(set(ids)) != len(ids)):
+            parser.error("Expected a non-empty array of unique task IDs")
+        expected_ids = set(ids)
+    elif args.tasks_dir:
+        td = pathlib.Path(args.tasks_dir)
+        if td.is_dir():
+            disk_tasks = sorted(
+                d.name
+                for d in td.iterdir()
+                if d.is_dir()
+                and not d.name.startswith(".")
+                and any((d / m).exists() for m in ("task.md", "instruction.md", "prompt.txt", "task.yaml", "task.toml", "task.json", "task.star", "public-prompt.json"))
+            )
+            if disk_tasks:
+                expected_ids = set(disk_tasks)
+
     if p.is_dir():
         try:
             result = scan_harbor_tree(p, threshold=args.pass_threshold, full_score=args.full_score,
-                                      link_roots=args.allow_link_root)
+                                      link_roots=args.allow_link_root, expected_ids=expected_ids)
         except (OSError, RuntimeError, ValueError) as exc:
             parser.error(str(exc))
     elif p.suffix.lower() == ".jsonl":
@@ -657,30 +820,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.task_ids:
-        try:
-            ids = json.loads(args.task_ids.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        if (not isinstance(ids, list) or not ids or not all(isinstance(t, str) and t.strip() and t == t.strip() for t in ids)
-                or len(set(ids)) != len(ids)):
-            parser.error("Expected a non-empty array of unique task IDs")
         seen = {t["task_id"] for t in result["tasks"]}
         result["missing_trace_tasks"] = sorted(set(ids) - seen)
         result["unexpected_trace_tasks"] = sorted(seen - set(ids))
         if result["unexpected_trace_tasks"]:
             result["warnings"].append("Some indexed task IDs are outside the supplied scope. Check run naming and versions.")
     if args.tasks_dir:
-        disk_tasks = []
         td = pathlib.Path(args.tasks_dir)
         if td.is_dir():
             seen = {t["task_id"] for t in result["tasks"]}
-            disk_tasks = sorted(
-                d.name
-                for d in td.iterdir()
-                if d.is_dir()
-                and not d.name.startswith(".")
-                and any((d / m).exists() for m in ("task.md", "instruction.md", "prompt.txt", "task.yaml", "task.toml", "task.json", "task.star", "public-prompt.json"))
-            )
             if disk_tasks:
                 result["missing_trace_tasks"] = [t for t in disk_tasks if t not in seen]
             else:

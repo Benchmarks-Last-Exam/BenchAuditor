@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-USER_AGENT = "benchauditor/0.1.0 (public-trace-discovery)"
+USER_AGENT = "benchauditor/0.1.1 (public-trace-discovery)"
 
 RECEIPT_NAMES = {
     "reward.json",
