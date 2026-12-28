@@ -1887,6 +1887,99 @@ class TestReleaseIntegrityFixes(unittest.TestCase):
             res_demo = scan_traces.scan_harbor_tree(ba_dir / "examples" / "mini-bench" / "traces", threshold=1.0, full_score=1.0)
             self.assertEqual([r["task_id"] for r in res_demo["tasks"]], ["demo-task"])
 
+    def test_paired_fictional_render_grader_audit_refused_vs_accepted(self):
+        """Paired fictional rendering-grader check: defective grader refused (C3), sound grader accepted."""
+        fp_text = (HERE.parent / "references" / "failure-patterns.md").read_text(encoding="utf-8")
+        for marker in (
+            "Stateful Evaluator Reuse / Cross-Task Score Carryover",
+            "Instrumentation / API Whitelist Lock-In",
+            "Silent Render Fallback & Degenerate-Output Metric Floor",
+            "Shared-Namespace Instrumentation & Unsafe Deserialization",
+            "Part 3 — Paired fictional examples",
+        ):
+            self.assertIn(marker, fp_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Minimal fictional workspace with paired defective vs. sound rendering graders
+            (root / "tasks" / "chart-defective").mkdir(parents=True)
+            (root / "tasks" / "chart-sound").mkdir(parents=True)
+            (root / "traces" / "chart-sound").mkdir(parents=True)
+            (root / "tasks" / "chart-defective" / "grader.py").write_text(
+                "def grade(pred):\n    # fallback blank PNG on error; ignores curve values\n    return 0.15\n",
+                encoding="utf-8",
+            )
+            (root / "tasks" / "chart-sound" / "grader.py").write_text(
+                "def grade(pred):\n    # checks render exit code and curve coordinates\n    return 1.0\n",
+                encoding="utf-8",
+            )
+            (root / "traces" / "chart-sound" / "reward.json").write_text(
+                json.dumps({"task_id": "chart-sound", "reward": 1.0, "passed": True}),
+                encoding="utf-8",
+            )
+
+            task_ids = ["chart-defective", "chart-sound"]
+            cands = {
+                "chart-defective": [
+                    {
+                        "id": "F1",
+                        "claim": "Render failures write a blank canvas and ignore plotted curve values while still awarding a perceptual score floor.",
+                        "trace_check": "Source-only deterministic C3 omission; no run supplied for defective task.",
+                        "evidence": ["tasks/chart-defective/grader.py:1-3"],
+                    }
+                ],
+                "chart-sound": [],
+            }
+            audit = {
+                "benchmark": "Fictional paired visual graders",
+                "version": "v0-synthetic",
+                "scope_mode": "Mixed",
+                "trace_sources": ["traces/chart-sound/reward.json"],
+                "counter_review_method": "Synthetic unit test fixture.",
+                "boundaries": ["Fictional paired test cases only."],
+                "tasks": [
+                    {
+                        "task_id": "chart-defective",
+                        "verdict": "Refused",
+                        "category": "C3",
+                        "fault_location": "Evaluator",
+                        "persistence": "Persistent",
+                        "evidence": ["tasks/chart-defective/grader.py:1-3"],
+                        "finding_reviews": [
+                            {
+                                "id": "F1",
+                                "status": "confirmed",
+                                "kind": "defect",
+                                "basis": "source",
+                                "source_proof": "grader.py lines 1-3 substitute a blank canvas on render error and never verify plotted curve coordinates across any gate.",
+                                "reason": "Confirmed C3 omission: blank and wrong-data outputs still earn credit.",
+                            }
+                        ],
+                        "primary_finding": "F1",
+                        "summary": "Grader falls back to a blank PNG on render errors and omits coordinate verification.",
+                    },
+                    {
+                        "task_id": "chart-sound",
+                        "verdict": "Accepted",
+                        "category": "None",
+                        "evidence_basis": "pass-verified",
+                        "execution_receipt": "traces/chart-sound/reward.json",
+                        "finding_reviews": [],
+                        "summary": "Grader checks render exit status and curve coordinates; matching passing receipt verified.",
+                    },
+                ],
+            }
+            (root / "task_ids.json").write_text(json.dumps(task_ids), encoding="utf-8")
+            (root / "candidates.json").write_text(json.dumps(cands), encoding="utf-8")
+            (root / "audit.json").write_text(json.dumps(audit), encoding="utf-8")
+
+            roots = lint_report.trusted_dirs((root,))
+            self.assertEqual(lint_report.lint_audit_json(audit), [])
+            self.assertEqual(lint_report.lint_candidates_against_audit_json(cands, audit, roots=roots), [])
+            md = render_report.render_markdown(audit)
+            self.assertEqual(lint_report.lint_markdown(md), [])
+            self.assertEqual(lint_report.lint_report_against_audit_json(md, audit), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)
