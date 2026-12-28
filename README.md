@@ -1,7 +1,7 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="docs/ble-mark-light.svg"><img src="docs/ble-mark.svg" width="40" alt=""></picture>&nbsp;BenchAuditor
 
 <p align="center">
-  <a href="README.zh-CN.md">简体中文</a>&nbsp;·
+  <a href="README.zh-CN.md">Simplified Chinese</a>&nbsp;·
   <a href="#how-benchauditor-finds-errors">Method</a>&nbsp;·
   <a href="#quick-start">Quick&nbsp;start</a>&nbsp;·
   <a href="#how-a-review-works">Workflow</a>&nbsp;·
@@ -27,9 +27,7 @@ BenchAuditor is an open-source [Agent Skill](https://agentskills.io/home) from [
 
 If a score surprises you, add the model’s submission and grading record from that run. BenchAuditor can trace the score to specific rules without asking the model to repeat the task. [See the evidence in a sample report](#report-preview).
 
-## 愿景
-
-**让真实世界定义 AI 的进步。**
+## Vision
 
 *Let the real world define AI progress.*
 
