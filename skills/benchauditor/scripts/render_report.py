@@ -169,7 +169,7 @@ def render_markdown(data: dict[str, Any]) -> str:
             "| --- | --- | --- | --- |",
         ])
         for t in acc_tasks:
-            basis = _cell_safe(t.get("evidence_basis") or "pass-verified")
+            basis = _cell_safe(t.get("evidence_basis", ""))
             receipt = _cell_safe(t.get("execution_receipt", ""))
             summary = _cell_safe(t.get("summary", ""))
             lines.append(f"| `{_cell_safe(t['task_id'])}` | `{basis}` | `{receipt}` | {summary} |")

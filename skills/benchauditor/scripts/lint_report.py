@@ -157,13 +157,13 @@ def lint_audit_json(data: Any) -> list[str]:
                 errors.append(f"audit.json task `{tid}` cannot be Accepted in Source-Only scope")
             if cat != "None":
                 errors.append(f"audit.json Accepted task `{tid}` must have category 'None' (got {cat!r})")
-            if "evidence_basis" in t and t.get("evidence_basis") is not None:
-                eb = str(t.get("evidence_basis", "")).strip()
-                if eb not in VALID_EVIDENCE_BASES:
-                    errors.append(
-                        f"audit.json Accepted task `{tid}` invalid `evidence_basis`: {eb!r} "
-                        f"(expected one of {VALID_EVIDENCE_BASES})"
-                    )
+            raw_eb = t.get("evidence_basis")
+            eb = raw_eb.strip() if isinstance(raw_eb, str) else ""
+            if eb not in VALID_EVIDENCE_BASES:
+                errors.append(
+                    f"audit.json Accepted task `{tid}` requires valid `evidence_basis` "
+                    f"(got {raw_eb!r}; expected one of {VALID_EVIDENCE_BASES})"
+                )
             raw_rec = t.get("execution_receipt")
             receipt = raw_rec.strip() if isinstance(raw_rec, str) else ""
             low_rec = receipt.lower().strip(" .`*_")
@@ -481,7 +481,7 @@ def lint_report_against_audit_json(text: str, data: dict[str, Any]) -> list[str]
                         tid = str(t.get("task_id", "")).strip()
                         if receipt_map.get(tid) != str(t.get("execution_receipt", "")).strip():
                             errors.append(f"Accepted task {tid}: receipt differs between report and audit.json")
-                        expected_basis = str(t.get("evidence_basis") or "pass-verified").strip()
+                        expected_basis = str(t.get("evidence_basis") or "").strip()
                         if has_basis_col and basis_map.get(tid) != expected_basis:
                             errors.append(f"Accepted task {tid}: evidence_basis differs between report and audit.json")
     return errors
@@ -732,39 +732,93 @@ def _extract_run_fact_deductions(entry: Any) -> list[tuple[dict[str, Any], dict[
     return None
 
 
-def _tasks_requiring_run_facts(audit_path: pathlib.Path, audit: Any, scoped_ids: set[str]) -> set[str]:
-    """Identify tasks with explicit failing or zero-credit runs when trace_summary.json sits beside audit.json."""
+def _discover_trace_summaries(
+    audit_path: pathlib.Path,
+    explicit_summaries: list[pathlib.Path] | None = None,
+) -> tuple[list[pathlib.Path], list[str]]:
+    """Collect explicit or auto-discovered trace_summary*.json files (including parent dir for split batches)."""
+    errors: list[str] = []
+    if explicit_summaries:
+        found: list[pathlib.Path] = []
+        seen: set[pathlib.Path] = set()
+        for raw_p in explicit_summaries:
+            p = pathlib.Path(raw_p)
+            if not p.is_file():
+                errors.append(f"Missing trace summary file: {p}")
+                continue
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                found.append(p)
+        return found, errors
+
+    search_dirs = [audit_path.parent]
+    # Support standard `review_batches.py split` layout: <out>/batches/<0001>/audit.json
+    if audit_path.parent.parent.name == "batches":
+        search_dirs.append(audit_path.parent.parent.parent)
+
+    found = []
+    seen = set()
+    for d in search_dirs:
+        if not d.is_dir():
+            continue
+        for p in sorted(d.glob("trace_summary*.json")):
+            if not p.is_file():
+                continue
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                found.append(p)
+    return found, errors
+
+
+def _tasks_requiring_run_facts(
+    audit_path: pathlib.Path,
+    audit: Any,
+    scoped_ids: set[str],
+    trace_summaries: list[pathlib.Path] | None = None,
+) -> tuple[set[str], list[str]]:
+    """Identify tasks with failing or sub-maximum runs across all linked trace_summary*.json files."""
     if not isinstance(audit, dict):
-        return set()
+        return set(), []
     if str(audit.get("scope_mode", "")).strip().lower() not in ("trace-backed", "mixed"):
-        return set()
-    summary_path = audit_path.with_name("trace_summary.json")
-    if not summary_path.exists():
-        return set()
-    try:
-        summary = strict_json(summary_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return set()
-    if not isinstance(summary, dict):
-        return set()
+        return set(), []
+    summary_paths, errors = _discover_trace_summaries(audit_path, trace_summaries)
+    if not summary_paths:
+        return set(), errors
     required: set[str] = set()
-    for tid in summary.get("zero_full_credit_tasks") or []:
-        if isinstance(tid, str) and tid in scoped_ids:
-            required.add(tid)
-    for row in summary.get("tasks") or []:
-        if not isinstance(row, dict):
+    for summary_path in summary_paths:
+        try:
+            summary = strict_json(summary_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"Cannot read trace summary {summary_path}: {exc}")
             continue
-        tid = row.get("task_id")
-        if not isinstance(tid, str) or tid not in scoped_ids:
+        if not isinstance(summary, dict):
+            errors.append(f"Trace summary {summary_path} must be a JSON object")
             continue
-        trials = row.get("trials") or 0
-        passed = row.get("passed_count") or 0
-        unknown = row.get("unknown_pass_count") or 0
-        if trials > 0 and passed < (trials - unknown):
-            required.add(tid)
-        elif any(r == 0.0 for r in (row.get("rewards_sample") or []) if isinstance(r, (int, float))):
-            required.add(tid)
-    return required
+        for tid in summary.get("zero_full_credit_tasks") or []:
+            if isinstance(tid, str) and tid in scoped_ids:
+                required.add(tid)
+        for row in summary.get("tasks") or []:
+            if not isinstance(row, dict):
+                continue
+            tid = row.get("task_id")
+            if not isinstance(tid, str) or tid not in scoped_ids:
+                continue
+            trials = row.get("trials") or 0
+            passed = row.get("passed_count") or 0
+            unknown = row.get("unknown_pass_count") or 0
+            fc_passed = row.get("full_credit_passed")
+            min_r = row.get("min_reward")
+            if trials > 0 and passed < (trials - unknown):
+                required.add(tid)
+            elif isinstance(fc_passed, int) and trials > 0 and fc_passed < trials:
+                required.add(tid)
+            elif isinstance(min_r, (int, float)) and min_r == 0.0:
+                required.add(tid)
+            elif any(r == 0.0 for r in (row.get("rewards_sample") or []) if isinstance(r, (int, float))):
+                required.add(tid)
+    return required, errors
 
 
 def lint_run_facts(
@@ -806,7 +860,7 @@ def lint_run_facts(
     return errors
 
 
-def lint_inputs(audit_path, audit, candidates_path=None, ids_path=None, run_facts_path=None, *, hunter_finish=None, roots=None):
+def lint_inputs(audit_path, audit, candidates_path=None, ids_path=None, run_facts_path=None, *, hunter_finish=None, roots=None, trace_summaries=None):
     """Reconcile the review stages with the independently enumerated scope."""
     errors = []
     ids_path = ids_path or audit_path.with_name("task_ids.json")
@@ -839,7 +893,8 @@ def lint_inputs(audit_path, audit, candidates_path=None, ids_path=None, run_fact
 
     rf_explicit = run_facts_path is not None
     rf_path = run_facts_path or audit_path.with_name("run_facts.json")
-    required_rf = _tasks_requiring_run_facts(audit_path, audit, scoped_ids)
+    required_rf, summary_errors = _tasks_requiring_run_facts(audit_path, audit, scoped_ids, trace_summaries=trace_summaries)
+    errors.extend(summary_errors)
     if isinstance(audit, dict) and isinstance(audit.get("tasks"), list):
         for t in audit["tasks"]:
             if isinstance(t, dict) and str(t.get("verdict", "")).strip() == "Accepted":
@@ -866,6 +921,8 @@ def add_checks(ap):
                     help="Additional trusted directory for linked evidence (repeatable)")
     ap.add_argument("--run-facts", type=pathlib.Path,
                     help="Optional Hunter run_facts.json (default: run_facts.json beside audit.json when present)")
+    ap.add_argument("--trace-summary", action="append", default=[], type=pathlib.Path,
+                    help="Optional trace_summary JSON file(s) used to verify run_facts obligations (repeatable; default auto-discovers trace_summary*.json)")
     ap.add_argument("--finish-reason", help="Judge completion signal from the host")
     ap.add_argument("--hunter-finish-reason", help="Hunter completion signal from the host")
 
@@ -881,7 +938,8 @@ def load_checked(args):
     errors = lint_audit_json(audit)
     errors.extend(lint_inputs(path, audit, args.candidates, args.task_ids,
                               getattr(args, "run_facts", None),
-                              hunter_finish=args.hunter_finish_reason, roots=roots))
+                              hunter_finish=args.hunter_finish_reason, roots=roots,
+                              trace_summaries=getattr(args, "trace_summary", None) or None))
     if errors:
         return None, errors
     for task in audit["tasks"]:
@@ -893,7 +951,7 @@ def load_checked(args):
         ref = task["execution_receipt"].strip()
         refs = re.split(r"(?<=\d) and (?=\S+/)", ref)
         for item in refs:
-            basis = str(task.get("evidence_basis") or "pass-verified").strip()
+            basis = str(task.get("evidence_basis") or "").strip()
             try:
                 status = check_receipt(item, tid, roots, require_pass=(basis == "pass-verified"))
                 if status == "remote":

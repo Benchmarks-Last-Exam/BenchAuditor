@@ -1136,6 +1136,7 @@ class TestJudgeMateriality(unittest.TestCase):
 
     def test_accepted_advice_still_requires_a_receipt(self):
         self.task["summary"] = "No material issues."
+        self.task["evidence_basis"] = "pass-verified"
         audit = {"tasks": [self.task], "scope_mode": "Trace-Backed"}
         self.assertIn("execution_receipt", str(lint_report.lint_audit_json(audit)))
         self.task["execution_receipt"] = "runs/t/grade.json"
@@ -1443,6 +1444,222 @@ class TestEvidenceBasis(unittest.TestCase):
                 ap = self._make_base(root, basis=basis, receipt_obj={"task_id": "t1", "score": 0.5}, scope_mode="Source-Only", add_run_facts=True)
                 errs = lint_report.lint_audit_json(json.loads(ap.read_text(encoding="utf-8")))
                 self.assertTrue(any("Source-Only" in e for e in errs), (basis, errs))
+
+
+class TestReleaseIntegrityFixes(unittest.TestCase):
+    """Regression tests for multi-summary run_facts, receipt parity, structured task IDs, and linked-receipt dedup."""
+
+    def test_numbered_trace_summaries_and_batch_parent_enforce_run_facts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tasks" / "t1").mkdir(parents=True)
+            (root / "tasks" / "t1" / "grader.py").write_text("assert True\n", encoding="utf-8")
+            (root / "runs" / "t1").mkdir(parents=True)
+            (root / "runs" / "t1" / "r.json").write_text(json.dumps({"task_id": "t1", "passed": True}), encoding="utf-8")
+            # Numbered summaries beside root (no default trace_summary.json!)
+            (root / "trace_summary_1.json").write_text(
+                json.dumps({"tasks": [{"task_id": "t1", "trials": 1, "passed_count": 1, "unknown_pass_count": 0}]}),
+                encoding="utf-8",
+            )
+            (root / "trace_summary_2.json").write_text(
+                json.dumps({"tasks": [{"task_id": "t1", "trials": 1, "passed_count": 0, "unknown_pass_count": 0}]}),
+                encoding="utf-8",
+            )
+            # Split batch subdir batches/0001/ must inherit parent trace_summary*.json
+            bdir = root / "batches" / "0001"
+            bdir.mkdir(parents=True)
+            (bdir / "task_ids.json").write_text(json.dumps(["t1"]), encoding="utf-8")
+            (bdir / "candidates.json").write_text(json.dumps({"t1": []}), encoding="utf-8")
+            audit = {
+                "benchmark": "MultiSum",
+                "version": "v1",
+                "scope_mode": "Trace-Backed",
+                "trace_sources": ["runs/t1/r.json"],
+                "counter_review_method": "Fresh subagent Judge.",
+                "boundaries": ["Unit test."],
+                "tasks": [{
+                    "task_id": "t1",
+                    "verdict": "Accepted",
+                    "category": "None",
+                    "evidence_basis": "pass-verified",
+                    "execution_receipt": "runs/t1/r.json",
+                    "finding_reviews": [],
+                    "summary": "Passed run 1.",
+                }],
+            }
+            ap = bdir / "audit.json"
+            ap.write_text(json.dumps(audit), encoding="utf-8")
+            # Omitting run_facts.json must FAIL even with numbered summaries in parent dir!
+            errs = lint_report.lint_inputs(ap, audit, roots=lint_report.trusted_dirs([root]))
+            self.assertTrue(any("Missing run_facts.json" in e and "t1" in e for e in errs), errs)
+            # Explicit missing --trace-summary must error
+            miss_errs = lint_report.lint_inputs(
+                ap, audit, roots=lint_report.trusted_dirs([root]),
+                trace_summaries=[root / "nonexistent_summary.json"],
+            )
+            self.assertTrue(any("Missing trace summary" in e for e in miss_errs), miss_errs)
+            # Supplying run_facts.json clears the error
+            (bdir / "run_facts.json").write_text(
+                json.dumps({"t1": [{"gate": "tasks/t1/grader.py:1", "submitted_excerpt": "runs/t1/r.json:1", "expected_or_error": "failed"}]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(lint_report.lint_inputs(ap, audit, roots=lint_report.trusted_dirs([root])), [])
+
+    def test_partial_credit_with_full_score_and_mixed_pass_triggers_run_facts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Case A: [0.542, 0.646, 1.0, 1.0] at full_score=1 (no explicit pass flag!)
+            jp = root / "runs.jsonl"
+            jp.write_text(
+                "\n".join(json.dumps({"task_id": "lab-unit", "model": f"m{i}", "reward": r}) for i, r in enumerate([0.542, 0.646, 1.0, 1.0]))
+                + "\n"
+                + "\n".join(json.dumps({"task_id": "five-pt", "model": f"m{i}", "reward": r}) for i, r in enumerate([5.0, 4.0]))
+                + "\n",
+                encoding="utf-8",
+            )
+            sum1 = scan_traces.scan_jsonl(jp, full_score=1.0)
+            sum5 = scan_traces.scan_jsonl(jp, threshold=3.5, full_score=5.0)
+            (root / "trace_summary_1.json").write_text(json.dumps(sum1), encoding="utf-8")
+            (root / "trace_summary_2.json").write_text(json.dumps(sum5), encoding="utf-8")
+            audit = {"scope_mode": "Trace-Backed", "tasks": []}
+            req, errs = lint_report._tasks_requiring_run_facts(root / "audit.json", audit, {"lab-unit", "five-pt"})
+            self.assertEqual(errs, [])
+            self.assertIn("lab-unit", req)
+            self.assertIn("five-pt", req)
+
+    def test_harbor_structured_dict_task_id_and_mismatch_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            roots = lint_report.trusted_dirs([root])
+            (root / "result_ok.json").write_text(
+                json.dumps({"task_id": {"path": "/workspace/tasks/my-task"}, "passed": True}),
+                encoding="utf-8",
+            )
+            (root / "result_bad_dict.json").write_text(
+                json.dumps({"task_id": {"opaque": 123}, "passed": True}),
+                encoding="utf-8",
+            )
+            self.assertEqual(lint_report.check_receipt("result_ok.json", "my-task", roots, require_pass=True), "local")
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("result_ok.json", "other-task", roots, require_pass=True)
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("result_bad_dict.json", "my-task", roots, require_pass=True)
+
+    def test_is_passed_false_jsonl_and_csv_fail_receipts_blocked_on_pass_verified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            roots = lint_report.trusted_dirs([root])
+            (root / "is_passed.json").write_text(json.dumps({"task_id": "t1", "is_passed": False, "score": 0}), encoding="utf-8")
+            (root / "nested.json").write_text(json.dumps({"task_id": "t1", "verifier": {"passed": False, "reward": 0.0}}), encoding="utf-8")
+            (root / "runs.jsonl").write_text(
+                json.dumps({"task_id": "t1", "passed": True, "score": 1}) + "\n"
+                + json.dumps({"task_id": "t1", "passed": False, "score": 0}) + "\n"
+                + json.dumps({"task_id": "other", "passed": True, "score": 1}) + "\n",
+                encoding="utf-8",
+            )
+            (root / "runs.csv").write_text(
+                "task_id,model,score,is_passed\nt1,m1,1,true\nt1,m2,0,false\nother,m1,1,true\n",
+                encoding="utf-8",
+            )
+            # Passing refs succeed under pass-verified
+            self.assertEqual(lint_report.check_receipt("runs.jsonl:1", "t1", roots, require_pass=True), "local")
+            self.assertEqual(lint_report.check_receipt("runs.csv:2", "t1", roots, require_pass=True), "local")
+            # Failing refs MUST fail under pass-verified (require_pass=True)
+            for bad_ref in ("is_passed.json", "nested.json", "runs.jsonl:2", "runs.csv:3"):
+                with self.assertRaises(ValueError, msg=bad_ref):
+                    lint_report.check_receipt(bad_ref, "t1", roots, require_pass=True)
+                # Same failing refs are allowed under fail-only-verified (require_pass=False)
+                self.assertEqual(lint_report.check_receipt(bad_ref, "t1", roots, require_pass=False), "local")
+            # Wrong task_id on cited JSONL/CSV line MUST fail even with require_pass=False
+            for wrong_tid_ref in ("runs.jsonl:3", "runs.csv:4"):
+                with self.assertRaises(ValueError, msg=wrong_tid_ref):
+                    lint_report.check_receipt(wrong_tid_ref, "t1", roots, require_pass=False)
+
+    def test_missing_evidence_basis_rejected_without_silent_default(self):
+        audit = {
+            "benchmark": "EB-Missing",
+            "version": "v1",
+            "scope_mode": "Trace-Backed",
+            "tasks": [{
+                "task_id": "t1",
+                "verdict": "Accepted",
+                "category": "None",
+                "execution_receipt": "runs/t1/grade.json",
+                "finding_reviews": [],
+                "summary": "Missing evidence_basis.",
+            }],
+        }
+        errs = lint_report.lint_audit_json(audit)
+        self.assertTrue(any("evidence_basis" in e for e in errs), errs)
+
+    def test_scan_reads_scores_json_and_nested_verifier_jsonl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "h1").mkdir()
+            (root / "h1" / "scores.json").write_text(json.dumps({"task_id": "h1", "score": 0.75, "passed": False}), encoding="utf-8")
+            (root / "h2").mkdir()
+            (root / "h2" / "results.json").write_text(json.dumps({"task_id": "h2", "score": 1.0, "passed": True}), encoding="utf-8")
+            res_tree = scan_traces.scan_harbor_tree(root)
+            self.assertEqual(res_tree["task_count"], 2)
+            self.assertEqual(res_tree["total_trials"], 2)
+
+            jp = root / "nested.jsonl"
+            jp.write_text(
+                json.dumps({"task_id": "r1", "meta": {"model": "m1"}, "verifier": {"reward": 1.0, "passed": True}}) + "\n"
+                + json.dumps({"task_id": "r2", "meta": {"model": "m1"}, "verifier": {"reward": 0.0, "passed": False}}) + "\n",
+                encoding="utf-8",
+            )
+            res_jl = scan_traces.scan_jsonl(jp, full_score=1.0)
+            self.assertEqual(res_jl["task_count"], 2)
+            self.assertEqual(res_jl["total_trials"], 2)
+            self.assertEqual(res_jl["zero_full_credit_tasks"], ["r2"])
+
+    def test_scan_resolves_truncated_dir_via_scope_and_double_underscore_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            full_id = "arktype-json-schema-refs-dependencies"
+            # Harbor-truncated trial subdir under full parent dir (receipt lacks task_id)
+            t1 = root / full_id / "arktype-json-schema-refs-depende__run1" / "verifier"
+            t1.mkdir(parents=True)
+            (t1 / "reward.txt").write_text("0\n", encoding="utf-8")
+            # Task ID that itself contains `__`
+            t2 = root / "pkg__subtask__trial9" / "verifier"
+            t2.mkdir(parents=True)
+            (t2 / "reward.txt").write_text("1\n", encoding="utf-8")
+
+            res = scan_traces.scan_harbor_tree(root, expected_ids={full_id, "pkg__subtask"}, full_score=1.0)
+            tids = {r["task_id"] for r in res["tasks"]}
+            self.assertEqual(tids, {full_id, "pkg__subtask"})
+            self.assertEqual(res["zero_full_credit_tasks"], [full_id])
+
+    def test_scan_dedups_explicit_ref_pointer_while_preserving_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Paired wrapper + child receipt (single execution!)
+            w1 = root / "my-task" / "attempt-1"
+            c1 = w1 / "task"
+            c1.mkdir(parents=True)
+            (c1 / "result.json").write_text(
+                json.dumps({"task_id": {"path": "/tasks/my-task"}, "reward": 1.0, "passed": True}),
+                encoding="utf-8",
+            )
+            (w1 / "verifier-result.json").write_text(
+                json.dumps({"task_id": "my-task", "reward": 1.0, "passed": True, "harbor_result_ref": "task/result.json"}),
+                encoding="utf-8",
+            )
+            # Independent retry (attempt-2) with same score must remain a separate trial!
+            w2 = root / "my-task" / "attempt-2"
+            w2.mkdir(parents=True)
+            (w2 / "result.json").write_text(
+                json.dumps({"task_id": "my-task", "reward": 1.0, "passed": True}),
+                encoding="utf-8",
+            )
+            res = scan_traces.scan_harbor_tree(root, expected_ids={"my-task"})
+            self.assertEqual(res["task_count"], 1)
+            self.assertEqual(res["total_trials"], 2)
+            # Wrapper dossier retains linked child receipt path
+            wrapper_row = next(r for r in res["artifact_dossier"] if r["receipt"].endswith("verifier-result.json"))
+            self.assertTrue(any(a.endswith("task/result.json") for a in wrapper_row["artifacts"]), wrapper_row)
 
 
 if __name__ == "__main__":
