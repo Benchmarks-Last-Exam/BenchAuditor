@@ -96,13 +96,10 @@ Paste this prompt into your agent to review the [fictional tasks](skills/benchau
 
 ```text
 Use benchauditor offline.
-Open examples/mini-bench/ in
-the installed skill. Audit the
-tasks using only tasks/ and
-traces/. Skip the sample report
-and prewritten findings.
-Save a new report with evidence
-for each verdict.
+Open examples/mini-bench/ in the installed skill.
+Audit the tasks using only tasks/ and traces/.
+Skip the sample report and prewritten findings.
+Save a new report with evidence for each verdict.
 ```
 
 Check that the report covers **3 tasks** and **2 grading records**, then compare each verdict with the [sample report](skills/benchauditor/examples/sample-report.md). To try the scripts without a model, run the [offline demo](#offline-demo).
@@ -118,11 +115,9 @@ Provide the task instructions, reference answers and grading rules, including an
 
 ```text
 Use the benchauditor skill.
-Review ./my-benchmark/ using
-the runs in ./my-traces/.
-Check how each submission
-was scored. Cite the evidence
-for each finding.
+Review ./my-benchmark/ using the runs in ./my-traces/.
+Check how each submission was scored.
+Cite the evidence for each finding.
 ```
 
 **With source files alone**, the agent can still confirm some defects, such as a wrong reference answer or a missing check.
@@ -131,9 +126,8 @@ for each finding.
 Use the benchauditor skill.
 Review ./my-benchmark/ offline.
 Use only the source files.
-Compare each task with its
-grading rules. Flag anything
-that needs a run to verify.
+Compare each task with its grading rules.
+Flag anything that needs a run to verify.
 ```
 
 **For JSONL or CSV, pass the file path** (`./runs.jsonl` or `./runs.csv`). A directory scan looks for grading records such as `reward.json` and `grade.json` and can miss score tables.
