@@ -1,4 +1,4 @@
-# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/ble-mark-light.svg"><img src="docs/ble-mark.svg" width="40" alt=""></picture>&nbsp;BenchAuditor
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchauditor-light.svg"><img src="docs/benchauditor.svg" width="32" alt=""></picture>&nbsp;BenchAuditor
 
 <p align="center">
   <a href="README.zh-CN.md">Simplified Chinese</a>&nbsp;·
