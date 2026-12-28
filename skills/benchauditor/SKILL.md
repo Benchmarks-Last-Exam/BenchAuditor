@@ -5,7 +5,7 @@ description: >-
   requirements, missing checks and answer leaks. Compare task instructions,
   grading code and existing runs to produce a report with evidence for each task.
 metadata:
-  version: "0.1.1"
+  version: "0.1.2"
 ---
 
 # BenchAuditor

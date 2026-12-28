@@ -1664,6 +1664,203 @@ class TestReleaseIntegrityFixes(unittest.TestCase):
                 wrapper_row,
             )
 
+    def test_ungraded_and_harness_failure_receipts_rejected_for_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tasks" / "t1").mkdir(parents=True)
+            (root / "tasks" / "t1" / "grader.py").write_text("assert True\n", encoding="utf-8")
+            rdir = root / "runs" / "t1"
+            rdir.mkdir(parents=True)
+            (rdir / "verifier-result.json").write_text(
+                json.dumps({"task_id": "t1", "status": "harness_failure", "reward": None, "passed": None}),
+                encoding="utf-8",
+            )
+            (rdir / "runs.jsonl").write_text(
+                json.dumps({"task_id": "t1", "status": "harness_failure", "score": None, "passed": None}) + "\n",
+                encoding="utf-8",
+            )
+            (rdir / "runs.csv").write_text(
+                "task_id,status,reward,passed\nt1,harness_failure,,\n",
+                encoding="utf-8",
+            )
+            roots = lint_report.trusted_dirs((root,))
+            # Direct check_receipt(..., require_pass=True) rejects all 3 ungraded formats
+            for ref in ("runs/t1/verifier-result.json", "runs/t1/runs.jsonl:1", "runs/t1/runs.csv:2"):
+                with self.assertRaises(ValueError, msg=ref):
+                    lint_report.check_receipt(ref, "t1", roots, require_pass=True)
+                # Ungraded failure files remain citable as observed defect evidence when require_pass=False
+                self.assertEqual(lint_report.check_receipt(ref, "t1", roots, require_pass=False), "local")
+
+            # Scanner excludes ungraded trial (0 graded trials)
+            scan = scan_traces.scan_harbor_tree(root / "runs", threshold=1.0, full_score=1.0)
+            self.assertEqual(scan["total_trials"], 0)
+            (root / "trace_summary.json").write_text(json.dumps(scan), encoding="utf-8")
+            (root / "task_ids.json").write_text(json.dumps(["t1"]), encoding="utf-8")
+            (root / "candidates.json").write_text(json.dumps({"t1": []}), encoding="utf-8")
+            (root / "run_facts.json").write_text(json.dumps({
+                "t1": [{"gate": "tasks/t1/grader.py:1", "submitted_excerpt": "runs/t1/verifier-result.json:1", "expected_or_error": "harness crashed"}]
+            }), encoding="utf-8")
+
+            # End-to-end render_report rejects ungraded receipts across all Accepted evidence_basis modes
+            for basis in lint_report.VALID_EVIDENCE_BASES:
+                for ref in ("runs/t1/verifier-result.json", "runs/t1/runs.jsonl:1", "runs/t1/runs.csv:2"):
+                    ap = root / "audit.json"
+                    ap.write_text(json.dumps({
+                        "benchmark": "Demo",
+                        "version": "v1",
+                        "scope_mode": "Trace-Backed",
+                        "tasks": [{
+                            "task_id": "t1",
+                            "verdict": "Accepted",
+                            "category": "None",
+                            "evidence_basis": basis,
+                            "execution_receipt": ref,
+                            "finding_reviews": [],
+                            "summary": "Should fail.",
+                        }],
+                    }), encoding="utf-8")
+                    rc = render_report.main([str(ap), "--out", str(root / "out.md"), "--evidence-root", str(root)])
+                    self.assertEqual(rc, 1, (basis, ref))
+
+    def test_retry_zero_score_blocked_by_trace_summary_and_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tasks" / "t1").mkdir(parents=True)
+            (root / "tasks" / "t1" / "grader.py").write_text("assert True\n", encoding="utf-8")
+            (root / "task_ids.json").write_text(json.dumps(["t1"]), encoding="utf-8")
+            (root / "candidates.json").write_text(json.dumps({"t1": []}), encoding="utf-8")
+            (root / "run_facts.json").write_text(json.dumps({
+                "t1": [{"gate": "tasks/t1/grader.py:1", "submitted_excerpt": "tasks/t1/grader.py:1", "expected_or_error": "first attempt scored 0"}]
+            }), encoding="utf-8")
+
+            # 1. Harbor tree score-only JSON retries (0 and 1, no passed flag)
+            t0 = root / "tree" / "m1" / "t1__a0" / "verifier"
+            t1 = root / "tree" / "m1" / "t1__a1" / "verifier"
+            t0.mkdir(parents=True)
+            t1.mkdir(parents=True)
+            (t0 / "reward.json").write_text(json.dumps({"task_id": "t1", "reward": 0.0}), encoding="utf-8")
+            (t1 / "reward.json").write_text(json.dumps({"task_id": "t1", "reward": 1.0}), encoding="utf-8")
+            tree_scan = scan_traces.scan_harbor_tree(root / "tree", threshold=1.0, full_score=1.0)
+            (root / "trace_summary.json").write_text(json.dumps(tree_scan), encoding="utf-8")
+
+            def _run(receipt_ref: str) -> int:
+                ap = root / "audit.json"
+                ap.write_text(json.dumps({
+                    "benchmark": "Demo",
+                    "version": "v1",
+                    "scope_mode": "Trace-Backed",
+                    "tasks": [{
+                        "task_id": "t1",
+                        "verdict": "Accepted",
+                        "category": "None",
+                        "evidence_basis": "pass-verified",
+                        "execution_receipt": receipt_ref,
+                        "finding_reviews": [],
+                        "summary": "Verified run.",
+                    }],
+                }), encoding="utf-8")
+                return render_report.main([str(ap), "--out", str(root / "r.md"), "--evidence-root", str(root)])
+
+            self.assertEqual(_run("tree/m1/t1__a0/verifier/reward.json"), 1)
+            self.assertEqual(_run("tree/m1/t1__a1/verifier/reward.json"), 0)
+
+            # 2. Score-only JSONL retries
+            jp = root / "scores.jsonl"
+            jp.write_text(
+                json.dumps({"task_id": "t1", "reward": 0.0}) + "\n"
+                + json.dumps({"task_id": "t1", "reward": 1.0}) + "\n",
+                encoding="utf-8",
+            )
+            (root / "trace_summary.json").write_text(
+                json.dumps(scan_traces.scan_jsonl(jp, threshold=1.0, full_score=1.0)),
+                encoding="utf-8",
+            )
+            self.assertEqual(_run("scores.jsonl:1"), 1)
+            self.assertEqual(_run("scores.jsonl:2"), 0)
+
+            # 3. Score-only CSV retries
+            cp = root / "scores.csv"
+            cp.write_text("task_id,reward\nt1,0\nt1,1\n", encoding="utf-8")
+            (root / "trace_summary.json").write_text(
+                json.dumps(scan_traces.scan_csv(cp, threshold=1.0, full_score=1.0)),
+                encoding="utf-8",
+            )
+            self.assertEqual(_run("scores.csv:2"), 1)
+            self.assertEqual(_run("scores.csv:3"), 0)
+
+    def test_scan_model_attribution_from_sibling_receipts_and_meta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Case A: Harbor reward.txt chosen first, model sits in sibling result.json under job/timestamp dirs
+            sb_trial = root / "job-a" / "2026-04-22__01-27-25" / "calc-task__abc123"
+            (sb_trial / "verifier").mkdir(parents=True)
+            (sb_trial / "verifier" / "reward.txt").write_text("1.0\n", encoding="utf-8")
+            (sb_trial / "result.json").write_text(
+                json.dumps({"task_name": "calc-task", "model": "model-alpha", "rewards": {"reward": 1.0}}),
+                encoding="utf-8",
+            )
+            # Case B: Deep task-grouped dir (<task_id>/<trial>/reward.json) with sibling index-row.json
+            ds_trial1 = root / "tree2" / "my-bug" / "my-bug__run1"
+            ds_trial2 = root / "tree2" / "my-bug" / "my-bug__run2"
+            ds_trial1.mkdir(parents=True)
+            ds_trial2.mkdir(parents=True)
+            (ds_trial1 / "reward.json").write_text(json.dumps({"reward": 1.0}), encoding="utf-8")
+            (ds_trial1 / "index-row.json").write_text(json.dumps({"task_name": "my-bug", "model": "model-one"}), encoding="utf-8")
+            (ds_trial2 / "reward.json").write_text(json.dumps({"reward": 0.0}), encoding="utf-8")
+            (ds_trial2 / "index-row.json").write_text(json.dumps({"task_name": "my-bug", "model": "model-two"}), encoding="utf-8")
+            # Case C: Nested Harbor agent_info.model_info.name
+            h_trial = root / "tree3" / "t3" / "t3__r1"
+            (h_trial / "verifier").mkdir(parents=True)
+            (h_trial / "verifier" / "reward.txt").write_text("1\n", encoding="utf-8")
+            (h_trial / "result.json").write_text(
+                json.dumps({"task_id": {"name": "t3"}, "agent_info": {"model_info": {"name": "model-nested"}}}),
+                encoding="utf-8",
+            )
+            # Case D: No model metadata and top dir equals task_id -> fallback "unknown" (never task_id)
+            u_trial = root / "tree4" / "only-task" / "only-task__r1" / "verifier"
+            u_trial.mkdir(parents=True)
+            (u_trial / "reward.txt").write_text("1\n", encoding="utf-8")
+
+            r_parent = scan_traces.scan_harbor_tree(root / "job-a", threshold=1.0, full_score=1.0)
+            self.assertEqual([r["model"] for r in r_parent["artifact_dossier"]], ["model-alpha"])
+
+            r_ds = scan_traces.scan_harbor_tree(root / "tree2", threshold=1.0, full_score=1.0)
+            self.assertEqual(sorted(r["model"] for r in r_ds["artifact_dossier"]), ["model-one", "model-two"])
+            self.assertNotIn("my-bug", r_ds["tasks"][0]["by_model"])
+
+            r_h = scan_traces.scan_harbor_tree(root / "tree3", threshold=1.0, full_score=1.0)
+            self.assertEqual([r["model"] for r in r_h["artifact_dossier"]], ["model-nested"])
+
+            r_u = scan_traces.scan_harbor_tree(root / "tree4", threshold=1.0, full_score=1.0)
+            self.assertEqual([r["model"] for r in r_u["artifact_dossier"]], ["unknown"])
+
+    def test_csv_handles_fields_larger_than_default_128kb_limit(self):
+        import csv
+
+        orig_limit = csv.field_size_limit()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                big_text = "x" * 160_000
+                cp = root / "long_submissions.csv"
+                with cp.open("w", encoding="utf-8", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(["task_id", "model", "reward", "passed", "submission"])
+                    w.writerow(["t1", "m1", "1.0", "true", big_text])
+                    w.writerow(["t2", "m1", "0.0", "false", "short"])
+                csv.field_size_limit(131_072)
+                res = scan_traces.scan_csv(cp, threshold=1.0, full_score=1.0)
+                self.assertEqual(res["task_count"], 2)
+                self.assertEqual(res["total_trials"], 2)
+                self.assertEqual(res["parse_errors"], [])
+                roots = lint_report.trusted_dirs((root,))
+                csv.field_size_limit(131_072)
+                self.assertEqual(lint_report.check_receipt("long_submissions.csv:2", "t1", roots, require_pass=True), "local")
+                with self.assertRaises(ValueError):
+                    lint_report.check_receipt("long_submissions.csv:3", "t2", roots, require_pass=True)
+        finally:
+            csv.field_size_limit(orig_limit)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)

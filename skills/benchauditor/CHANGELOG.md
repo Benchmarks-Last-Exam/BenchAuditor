@@ -1,5 +1,19 @@
 # BenchAuditor changes
 
+## 0.1.2
+
+Strengthen receipt verification, trial-level model attribution, and large-cell CSV scanning.
+
+- Reject ungraded and execution-failure receipts (such as `status=harness_failure` with no score or pass flag) on `Accepted` tasks across JSON, JSONL, and CSV, and cross-check cited receipts against `trace_summary*.json` decisions and pass thresholds so failing zero-score retries cannot back `pass-verified`.
+- Resolve per-trial model names from sibling receipts and standard trial metadata (`result.json`, `index-row.json`, `config.json`, `metadata.json`, and nested `agent_info`/`config.agent` fields) instead of falling back to task IDs or date folders when primary score receipts omit model fields.
+- Raise the CSV parser field-size limit safely across POSIX and Windows so CSV files containing long submissions or trajectories (>128 KiB per cell) scan and validate without aborting.
+
+加强回执校验、多模型归属识别与大字段 CSV 扫描稳定性。
+
+- 拦截无评分及执行失败回执（如无分数无通过标记的 `harness_failure`）通过 `Accepted` 校验（覆盖 JSON/JSONL/CSV），并将引用回执与 `trace_summary*.json` 的扫描判定及通过阈值关联，阻止已判失败的 0 分重试回执混过 `pass-verified`。
+- 扫描运行目录时优先从同试次兄弟回执与标准元数据（`result.json`、`index-row.json`、`config.json`、`metadata.json` 及嵌套 `agent_info`/`config.agent`）读取模型名；缺少元数据时避免将题号误标为模型名。
+- 跨平台调高 CSV 单字段长度上限（兼容 POSIX 与 Windows），修复单条超 128 KiB 的提交或轨迹字段导致整批 CSV 导入失败的问题。
+
 ## 0.1.1
 
 Fix trace-summary coverage, receipt verification parity, and generic run-identity parsing discovered during multi-archive field verification.

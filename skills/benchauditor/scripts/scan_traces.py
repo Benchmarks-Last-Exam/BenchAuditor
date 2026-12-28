@@ -24,6 +24,7 @@ from validation import (
     PASS_FLAG_KEYS,
     explicit_pass_flag,
     extract_task_id,
+    raise_csv_field_limit,
     trusted_dirs,
 )
 from typing import Any
@@ -194,6 +195,72 @@ TRACE_FILES = (
 )
 SUBMISSION_FILES = ("final_response.txt", "output.txt", "submission.json", "answer.txt", "blind_answer.txt")
 ARTIFACT_NAMES = {*TRACE_FILES, *SUBMISSION_FILES, "end-state.json", "test-stdout.txt"}
+TRIAL_META_NAMES = ("index-row.json", "config.json", "metadata.json")
+_EMPTY_MODEL_VALUES = frozenset(("", "none", "null", "unknown", "n/a", "na"))
+
+
+def _clean_model_value(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    return s if s.lower() not in _EMPTY_MODEL_VALUES else None
+
+
+def _extract_model_name(data: Any) -> str | None:
+    """Extract a canonical model identifier from top-level or standard nested trial metadata."""
+    if not isinstance(data, dict):
+        return None
+    for key in ("model", "model_name", "agent_model"):
+        val = _clean_model_value(data.get(key))
+        if val:
+            return val
+    # Standard Harbor / runner nested metadata locations
+    agent_info = data.get("agent_info")
+    if isinstance(agent_info, dict):
+        mi = agent_info.get("model_info")
+        if isinstance(mi, dict):
+            for key in ("name", "model_name", "model"):
+                val = _clean_model_value(mi.get(key))
+                if val:
+                    return val
+        for key in ("model_name", "model"):
+            val = _clean_model_value(agent_info.get(key))
+            if val:
+                return val
+    model_info = data.get("model_info")
+    if isinstance(model_info, dict):
+        for key in ("name", "model_name", "model"):
+            val = _clean_model_value(model_info.get(key))
+            if val:
+                return val
+    cfg = data.get("config")
+    if isinstance(cfg, dict):
+        cfg_agent = cfg.get("agent")
+        if isinstance(cfg_agent, dict):
+            for key in ("model_name", "model"):
+                val = _clean_model_value(cfg_agent.get(key))
+                if val:
+                    return val
+        for key in ("model_name", "model"):
+            val = _clean_model_value(cfg.get(key))
+            if val:
+                return val
+    for section_key in ("meta", "agent", "verifier", "summary", "result"):
+        sec = data.get(section_key)
+        if isinstance(sec, dict):
+            for key in ("model", "model_name", "agent_model"):
+                val = _clean_model_value(sec.get(key))
+                if val:
+                    return val
+    return _clean_model_value(data.get("run_key"))
+
+
+def _read_trial_meta_dict(path: pathlib.Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
 def _check_for(row, root):
@@ -342,13 +409,17 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
     names = ("reward.json", "grade.json", "reward.txt", "result.txt", "ctrf.json", *GENERIC_RECEIPT_NAMES)
     warnings = []
     allowed = trusted_dirs((root, *link_roots))
-    files = _run_files(root, {*names, *ARTIFACT_NAMES}, allowed, warnings)
+    files = _run_files(root, {*names, *ARTIFACT_NAMES, *TRIAL_META_NAMES}, allowed, warnings)
     artifacts_by_dir = defaultdict(list)
+    meta_files_by_dir: dict[pathlib.Path, list[pathlib.Path]] = defaultdict(list)
     for f in sorted(files):
         folder = f.parent
         if folder != root and (folder.name == "verifier" or
                                (folder.name == "agent" and f.name not in names)):
             folder = folder.parent
+        if f.name in TRIAL_META_NAMES and f.name not in names:
+            meta_files_by_dir[folder].append(f)
+            continue
         artifacts = artifacts_by_dir[folder]
         if f.name not in names:
             artifacts.append(str(f.relative_to(root)))
@@ -362,6 +433,7 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
         chosen = None
         observed = []
         unscored_data = {}
+        sibling_dicts: list[dict[str, Any]] = []
         for name in names:
             path = trial_dir / "verifier" / name
             if path not in files:
@@ -371,6 +443,8 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
             observed.append(str(path.relative_to(root)))
             try:
                 data, score, flag = _read_receipt(path)
+                if data:
+                    sibling_dicts.append(data)
                 if name == "ctrf.json":
                     raw = data.get("results", {})
                     items = raw.get("tests", []) if isinstance(raw, dict) else None
@@ -380,7 +454,7 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
                     # Test status alone cannot establish a final grading decision.
                     continue
                 if score is None and flag is None:
-                    if data.get("error") or data.get("reason"):
+                    if data.get("error") or data.get("reason") or not unscored_data:
                         unscored_data = data
                     if name in names[:4]:
                         parse_errors.append(f"{path}: missing score and pass flag")
@@ -403,6 +477,8 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
             "tests": tests,
             "chosen": chosen,
             "unscored_data": unscored_data,
+            "sibling_dicts": sibling_dicts,
+            "meta_files": meta_files_by_dir.get(trial_dir, []),
         }
         candidates_list.append(rec)
         if chosen is not None:
@@ -423,6 +499,32 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
                 linked_children[child_real] = rec
                 parent_linked_extras[p_real].append(by_real_receipt[child_real])
 
+    def _resolve_trial_model(rec_obj: dict[str, Any], primary_data: dict[str, Any], child_recs_list: list[dict[str, Any]], tid: str) -> str:
+        # 1. Primary receipt, 2. Sibling receipts in same trial dir, 3. Linked child receipts, 4. Trial meta JSONs
+        sources: list[dict[str, Any]] = [primary_data, *rec_obj.get("sibling_dicts", ())]
+        for crec in child_recs_list:
+            if crec["chosen"] is not None:
+                sources.append(crec["chosen"][1])
+            sources.extend(crec.get("sibling_dicts", ()))
+        for src in sources:
+            m = _extract_model_name(src)
+            if m:
+                return m
+        meta_paths = list(rec_obj.get("meta_files", ()))
+        for crec in child_recs_list:
+            meta_paths.extend(crec.get("meta_files", ()))
+        for mp in meta_paths:
+            m = _extract_model_name(_read_trial_meta_dict(mp))
+            if m:
+                return m
+        rel_obj = rec_obj["rel"]
+        if len(rel_obj.parts) >= 2:
+            top = rel_obj.parts[0]
+            if top != tid and top.rsplit("__", 1)[0] != tid:
+                return top
+            return "unknown"
+        return "default"
+
     unscored_trials = defaultdict(int)
     indexed_receipts = set()
     for rec in candidates_list:
@@ -433,10 +535,10 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
         tests = list(rec["tests"])
         chosen = rec["chosen"]
         unscored_data = rec["unscored_data"]
-        model_tag = rel.parts[0] if len(rel.parts) >= 2 else "default"
 
         if chosen is None:
             task_id = _resolve_trial_task_id(trial_dir, root, unscored_data, expected_ids)
+            model_tag = _resolve_trial_model(rec, unscored_data, [], task_id)
             unscored_trials[task_id] += 1
             row = _dossier(task_id, model_tag, None, None, None, threshold, unscored_data)
             row.update(run_dir=str(rel), artifacts=artifacts + observed)
@@ -467,8 +569,7 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
                 if c_tid in expected_ids:
                     task_id = c_tid
 
-        meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
-        model_tag = str(data.get("model") or meta.get("model") or data.get("run_key") or model_tag)
+        model_tag = _resolve_trial_model(rec, data, child_recs, task_id)
         receipt = str(path.relative_to(root))
         _record_trial(tasks[task_id], model_tag, score, flag, threshold, conflicts, receipt, full_score)
         row = _dossier(task_id, model_tag, receipt, score, flag, threshold, data)
@@ -535,8 +636,10 @@ def scan_jsonl(path: pathlib.Path, threshold: float | None = None, full_score: f
                 dropped += 1
                 parse_errors.append(f"{path.name}:{lineno}: missing task_id key")
                 continue
-            meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
-            model = next((str(row[k]).strip() for k in MODEL_COL_ALIASES if row.get(k) not in (None, "")), "") or str(meta.get("model") or "unknown").strip()
+            model = _extract_model_name(row) or next(
+                (str(row[k]).strip() for k in MODEL_COL_ALIASES if row.get(k) not in (None, "")),
+                "unknown",
+            )
             reward_val = next((_to_float(row[k]) for k in REWARD_COL_ALIASES if k in row and row[k] not in (None, "")), None)
             if reward_val is None:
                 reward_val = _score(row)
@@ -579,6 +682,7 @@ def scan_csv(
     dossier = []
     dropped = 0
 
+    raise_csv_field_limit()
     with path.open(encoding="utf-8-sig", errors="ignore", newline="") as fh:
         reader = csv.DictReader(fh)
         cols = reader.fieldnames or []

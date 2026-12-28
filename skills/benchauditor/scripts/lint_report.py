@@ -23,7 +23,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from validation import parse_stage_json, check_receipt, reference_file, strict_json, trusted_dirs
+from validation import (
+    check_receipt,
+    parse_ref_lines,
+    parse_stage_json,
+    reference_file,
+    strict_json,
+    trusted_dirs,
+)
 import pathlib
 import re
 import sys
@@ -927,6 +934,109 @@ def add_checks(ap):
     ap.add_argument("--hunter-finish-reason", help="Hunter completion signal from the host")
 
 
+def _norm_rel_path(val: str) -> str:
+    return val.strip().replace("\\", "/").lstrip("./")
+
+
+def _paths_match(cited_file: str, dossier_file: str, roots=None) -> bool:
+    c_norm = _norm_rel_path(cited_file)
+    d_norm = _norm_rel_path(dossier_file)
+    if not c_norm or not d_norm:
+        return False
+    if c_norm == d_norm or c_norm.endswith("/" + d_norm) or d_norm.endswith("/" + c_norm):
+        return True
+    if roots:
+        try:
+            c_real = reference_file(c_norm, roots, require_lines=False)
+            d_real = reference_file(d_norm, roots, require_lines=False)
+            if c_real is not None and d_real is not None and c_real == d_real:
+                return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return False
+
+
+def _load_trace_summary_index(
+    audit_path: pathlib.Path,
+    trace_summaries: list[pathlib.Path] | None,
+) -> dict[str, Any]:
+    """Index artifact_dossier entries and pass thresholds from all linked trace_summary*.json files."""
+    summary_paths, _ = _discover_trace_summaries(audit_path, trace_summaries)
+    by_task: dict[str, list[dict[str, Any]]] = {}
+    task_thresholds: dict[str, set[float]] = {}
+    global_thresholds: set[float] = set()
+    for sp in summary_paths:
+        try:
+            summary = strict_json(sp.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(summary, dict):
+            continue
+        raw_th = summary.get("pass_threshold")
+        th = float(raw_th) if isinstance(raw_th, (int, float)) and not isinstance(raw_th, bool) else None
+        if th is not None:
+            global_thresholds.add(th)
+        for row in summary.get("tasks") or []:
+            if isinstance(row, dict) and isinstance(row.get("task_id"), str) and th is not None:
+                task_thresholds.setdefault(row["task_id"], set()).add(th)
+        for drow in summary.get("artifact_dossier") or []:
+            if not isinstance(drow, dict):
+                continue
+            tid = drow.get("task_id")
+            if not isinstance(tid, str) or not tid.strip():
+                continue
+            tid = tid.strip()
+            if th is not None:
+                task_thresholds.setdefault(tid, set()).add(th)
+            raw_rec = drow.get("receipt")
+            rec_file, rec_start, rec_end = (parse_ref_lines(raw_rec) if isinstance(raw_rec, str) and raw_rec.strip() else (None, None, None))
+            artifacts = [a for a in (drow.get("artifacts") or []) if isinstance(a, str) and a.strip()]
+            entry = {
+                "receipt_file": rec_file,
+                "receipt_line": rec_start,
+                "receipt_line_end": rec_end,
+                "artifacts": artifacts,
+                "reward": drow.get("reward"),
+                "explicit_passed": drow.get("explicit_passed"),
+                "passed": drow.get("passed"),
+                "threshold": th,
+            }
+            by_task.setdefault(tid, []).append(entry)
+    return {
+        "by_task": by_task,
+        "task_thresholds": task_thresholds,
+        "global_thresholds": global_thresholds,
+    }
+
+
+def _match_dossier_entries(
+    tid: str,
+    ref: str,
+    summary_index: dict[str, Any],
+    roots=None,
+) -> list[dict[str, Any]]:
+    entries = summary_index.get("by_task", {}).get(tid) or []
+    if not entries:
+        return []
+    ref_file, ref_start, ref_end = parse_ref_lines(ref)
+    matched: list[dict[str, Any]] = []
+    for entry in entries:
+        d_file = entry["receipt_file"]
+        d_line = entry["receipt_line"]
+        if d_file is not None:
+            if not _paths_match(ref_file, d_file, roots=roots):
+                continue
+            if d_line is not None and ref_start is not None and ref_end is not None:
+                if not (ref_start <= d_line <= ref_end):
+                    continue
+            matched.append(entry)
+        else:
+            # Unscored harbor_tree trials keep candidate receipt paths inside artifacts
+            if any(_paths_match(ref_file, art, roots=roots) for art in entry["artifacts"]):
+                matched.append(entry)
+    return matched
+
+
 def load_checked(args):
     """Apply the same stage, inventory and receipt checks before rendering and linting."""
     path = args.audit_json
@@ -936,30 +1046,80 @@ def load_checked(args):
     except (ValueError, OSError, RuntimeError) as exc:
         return None, [f"Cannot load audit or evidence roots: {exc}"]
     errors = lint_audit_json(audit)
+    trace_summaries = getattr(args, "trace_summary", None) or None
     errors.extend(lint_inputs(path, audit, args.candidates, args.task_ids,
                               getattr(args, "run_facts", None),
                               hunter_finish=args.hunter_finish_reason, roots=roots,
-                              trace_summaries=getattr(args, "trace_summary", None) or None))
+                              trace_summaries=trace_summaries))
     if errors:
         return None, errors
+    summary_index = _load_trace_summary_index(path, trace_summaries)
     for task in audit["tasks"]:
         if task["verdict"].strip() != "Accepted":
             errors.extend(check_citations(task.get("evidence"), task["task_id"], roots))
             continue
         tid = task["task_id"].strip()
+        basis = str(task.get("evidence_basis") or "").strip()
         # Support multiple evidence references joined by " and ".
         ref = task["execution_receipt"].strip()
         refs = re.split(r"(?<=\d) and (?=\S+/)", ref)
+        task_ths = summary_index["task_thresholds"].get(tid) or summary_index["global_thresholds"]
+        default_th = next(iter(task_ths)) if len(task_ths) == 1 else None
+        graded_count = 0
         for item in refs:
-            basis = str(task.get("evidence_basis") or "").strip()
+            matched = _match_dossier_entries(tid, item, summary_index, roots=roots)
+            item_th = default_th
+            if matched:
+                m_ths = {m["threshold"] for m in matched if m["threshold"] is not None}
+                if len(m_ths) == 1:
+                    item_th = next(iter(m_ths))
+                if all(m["reward"] is None and m["explicit_passed"] is None for m in matched):
+                    errors.append(f"Accepted task {tid}: {item}: Receipt is ungraded in trace_summary")
+                    continue
+                if basis == "pass-verified":
+                    graded_m = [m for m in matched if m["reward"] is not None or m["explicit_passed"] is not None]
+                    if graded_m and all(
+                        m["passed"] is False
+                        or (m["passed"] is None and m["threshold"] is not None and m["reward"] is not None and m["reward"] < m["threshold"])
+                        for m in graded_m
+                    ):
+                        errors.append(
+                            f"Accepted task {tid}: {item}: Receipt did not pass in trace_summary and cannot back pass-verified"
+                        )
+                        continue
             try:
-                status = check_receipt(item, tid, roots, require_pass=(basis == "pass-verified"))
+                status = check_receipt(
+                    item,
+                    tid,
+                    roots,
+                    require_pass=(basis == "pass-verified"),
+                    require_graded=(len(refs) == 1),
+                    pass_threshold=item_th,
+                )
+                if len(refs) > 1:
+                    # For paired citations, check if at least one item provides a graded receipt
+                    try:
+                        check_receipt(
+                            item,
+                            tid,
+                            roots,
+                            require_pass=(basis == "pass-verified"),
+                            require_graded=True,
+                            pass_threshold=item_th,
+                        )
+                        graded_count += 1
+                    except ValueError:
+                        pass
+                else:
+                    graded_count += 1
                 if status == "remote":
                     print(f"Note: {tid} remote receipt was not fetched.", file=sys.stderr)
                 elif status == "large":
                     print(f"Note: {tid} receipt exceeds 1 MB. Checked file presence only.", file=sys.stderr)
             except (OSError, RuntimeError, ValueError) as exc:
                 errors.append(f"Accepted task {tid}: {item}: {exc}")
+        if len(refs) > 1 and graded_count == 0 and not any(e.startswith(f"Accepted task {tid}:") for e in errors):
+            errors.append(f"Accepted task {tid}: paired receipts contain no grading score or pass flag")
     return audit, errors
 
 
