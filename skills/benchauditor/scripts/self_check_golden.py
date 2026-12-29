@@ -1446,6 +1446,102 @@ class TestEvidenceBasis(unittest.TestCase):
                 self.assertTrue(any("Source-Only" in e for e in errs), (basis, errs))
 
 
+class TestHdlSimulationFailurePatterns(unittest.TestCase):
+    """Paired fictional HDL/simulation audit check: defective 4-state testbench refused (C3), sound testbench accepted."""
+
+    def test_hdl_simulation_pattern_markers_and_paired_fictional_audit(self):
+        fp_text = (HERE.parent / "references" / "failure-patterns.md").read_text(encoding="utf-8")
+        for marker in (
+            "timing-budget check",
+            "always_comb process has no sensitivities",
+            "4-state HDL testbenches",
+            "ref === (ref ^ dut ^ ref)",
+            "total_samples > 0",
+            "zero-delay HDL/simulation event-ordering races",
+        ):
+            self.assertIn(marker, fp_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tasks" / "hdl-4state-defective").mkdir(parents=True)
+            (root / "tasks" / "hdl-4state-sound").mkdir(parents=True)
+            (root / "traces" / "hdl-4state-sound").mkdir(parents=True)
+            (root / "tasks" / "hdl-4state-defective" / "tb.sv").write_text(
+                "if (!detected) err = err + 1; // 2-state check skipped when detected === 1'bz\n",
+                encoding="utf-8",
+            )
+            (root / "tasks" / "hdl-4state-sound" / "tb.sv").write_text(
+                "if (detected !== 1'b1) err = err + 1; // 4-state case inequality + sample-count check\n",
+                encoding="utf-8",
+            )
+            (root / "traces" / "hdl-4state-sound" / "reward.json").write_text(
+                json.dumps({"task_id": "hdl-4state-sound", "reward": 1.0, "passed": True}),
+                encoding="utf-8",
+            )
+
+            task_ids = ["hdl-4state-defective", "hdl-4state-sound"]
+            cands = {
+                "hdl-4state-defective": [
+                    {
+                        "id": "F1",
+                        "claim": "2-state `if (!detected)` check lets an empty DUT driving `1'bz` bypass error counting.",
+                        "trace_check": "Source-only deterministic C3 dead assertion; no run supplied for defective task.",
+                        "evidence": ["tasks/hdl-4state-defective/tb.sv:1"],
+                    }
+                ],
+                "hdl-4state-sound": [],
+            }
+            audit = {
+                "benchmark": "Fictional paired HDL testbenches",
+                "version": "v0-synthetic",
+                "scope_mode": "Mixed",
+                "trace_sources": ["traces/hdl-4state-sound/reward.json"],
+                "counter_review_method": "Synthetic unit test fixture.",
+                "boundaries": ["Fictional paired test cases only."],
+                "tasks": [
+                    {
+                        "task_id": "hdl-4state-defective",
+                        "verdict": "Refused",
+                        "category": "C3",
+                        "fault_location": "Evaluator",
+                        "persistence": "Persistent",
+                        "evidence": ["tasks/hdl-4state-defective/tb.sv:1"],
+                        "finding_reviews": [
+                            {
+                                "id": "F1",
+                                "status": "confirmed",
+                                "kind": "defect",
+                                "basis": "source",
+                                "source_proof": "tb.sv line 1 uses 2-state `if (!detected)`; undriven `1'bz` evaluates false and skips every error increment across all gates.",
+                                "reason": "Confirmed C3 dead assertion: empty DUT with undriven output scores 0 errors.",
+                            }
+                        ],
+                        "primary_finding": "F1",
+                        "summary": "Testbench uses 2-state conditionals on a 4-state HDL output so an empty DUT driving `1'bz` passes with zero errors.",
+                    },
+                    {
+                        "task_id": "hdl-4state-sound",
+                        "verdict": "Accepted",
+                        "category": "None",
+                        "evidence_basis": "pass-verified",
+                        "execution_receipt": "traces/hdl-4state-sound/reward.json",
+                        "finding_reviews": [],
+                        "summary": "Testbench uses 4-state case inequality (`!==`) and verifies sample count; matching passing receipt verified.",
+                    },
+                ],
+            }
+            (root / "task_ids.json").write_text(json.dumps(task_ids), encoding="utf-8")
+            (root / "candidates.json").write_text(json.dumps(cands), encoding="utf-8")
+            (root / "audit.json").write_text(json.dumps(audit), encoding="utf-8")
+
+            roots = lint_report.trusted_dirs((root,))
+            self.assertEqual(lint_report.lint_audit_json(audit), [])
+            self.assertEqual(lint_report.lint_candidates_against_audit_json(cands, audit, roots=roots), [])
+            md = render_report.render_markdown(audit)
+            self.assertEqual(lint_report.lint_markdown(md), [])
+            self.assertEqual(lint_report.lint_report_against_audit_json(md, audit), [])
+
+
 class TestReleaseIntegrityFixes(unittest.TestCase):
     """Regression tests for multi-summary run_facts, receipt parity, structured task IDs, and linked-receipt dedup."""
 
