@@ -19,10 +19,12 @@ import math
 import pathlib
 import sys
 from collections import defaultdict, deque
+from collections.abc import Sequence
 from validation import (
     NESTED_RECEIPT_SECTIONS,
     PASS_FLAG_KEYS,
     explicit_pass_flag,
+    extract_explicit_key_from_dict,
     extract_task_id,
     raise_csv_field_limit,
     trusted_dirs,
@@ -300,10 +302,28 @@ def _read_receipt(path):
     return data, score, flag
 
 
-def _extract_receipt_task_id(data: dict[str, Any]) -> str | None:
+def _extract_explicit_trial_task_id(
+    sources: Sequence[dict[str, Any]],
+    explicit_task_col: str,
+    meta_paths: Sequence[pathlib.Path] = (),
+) -> str | None:
+    for src in sources:
+        tid = extract_explicit_key_from_dict(src, explicit_task_col)
+        if tid:
+            return tid
+    for mp in meta_paths:
+        tid = extract_explicit_key_from_dict(_read_trial_meta_dict(mp), explicit_task_col)
+        if tid:
+            return tid
+    return None
+
+
+def _extract_receipt_task_id(data: dict[str, Any], explicit_task_col: str | None = None) -> str | None:
     """Extract canonical task ID from flat or structured receipt fields (never guessing prefixes)."""
     if not isinstance(data, dict):
         return None
+    if explicit_task_col:
+        return extract_explicit_key_from_dict(data, explicit_task_col)
     for key in ("task_id", "task_name", "taskid", "instance_id", "problem_id", "question_id", "task"):
         if key in data and data[key] not in (None, ""):
             tid = extract_task_id(data[key])
@@ -419,7 +439,15 @@ def _run_files(root, names, allowed, warnings):
     return files
 
 
-def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_score: float | None = None, *, link_roots=(), expected_ids: set[str] | None = None) -> dict[str, Any]:
+def scan_harbor_tree(
+    root: pathlib.Path,
+    threshold: float | None = None,
+    full_score: float | None = None,
+    *,
+    link_roots=(),
+    expected_ids: set[str] | None = None,
+    explicit_task_col: str | None = None,
+) -> dict[str, Any]:
     tasks = defaultdict(_new_entry)
     parse_errors, conflicts, artifact_dossier = [], [], []
     names = ("reward.json", "grade.json", "reward.txt", "result.txt", "ctrf.json", *GENERIC_RECEIPT_NAMES)
@@ -541,6 +569,36 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
             return "unknown"
         return "default"
 
+    explicit_col_hits = 0
+    explicit_col_misses = 0
+
+    def _resolve_rec_task_id(
+        rec_obj: dict[str, Any],
+        primary_data: dict[str, Any],
+        child_recs_list: list[dict[str, Any]],
+    ) -> tuple[str, bool]:
+        nonlocal explicit_col_hits, explicit_col_misses
+        if explicit_task_col:
+            sources: list[dict[str, Any]] = [primary_data] if primary_data else []
+            for sib in rec_obj.get("sibling_dicts", ()):
+                if sib is not primary_data:
+                    sources.append(sib)
+            meta_paths: list[pathlib.Path] = list(rec_obj.get("meta_files", ()))
+            for crec in child_recs_list:
+                c_primary = crec["chosen"][1] if crec["chosen"] is not None else None
+                if c_primary:
+                    sources.append(c_primary)
+                for sib in crec.get("sibling_dicts", ()):
+                    if sib is not c_primary:
+                        sources.append(sib)
+                meta_paths.extend(crec.get("meta_files", ()))
+            tid = _extract_explicit_trial_task_id(sources, explicit_task_col, meta_paths)
+            if tid:
+                explicit_col_hits += 1
+                return tid, True
+            explicit_col_misses += 1
+        return _resolve_trial_task_id(rec_obj["trial_dir"], root, primary_data, expected_ids), False
+
     unscored_trials = defaultdict(int)
     indexed_receipts = set()
     for rec in candidates_list:
@@ -553,7 +611,7 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
         unscored_data = rec["unscored_data"]
 
         if chosen is None:
-            task_id = _resolve_trial_task_id(trial_dir, root, unscored_data, expected_ids)
+            task_id, _ = _resolve_rec_task_id(rec, unscored_data, [])
             model_tag = _resolve_trial_model(rec, unscored_data, [], task_id)
             unscored_trials[task_id] += 1
             row = _dossier(task_id, model_tag, None, None, None, threshold, unscored_data)
@@ -571,7 +629,7 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
 
         # Merge linked child artifacts and prefer structured/scope-matching task_id when available
         child_recs = parent_linked_extras.get(real_receipt) or []
-        task_id = _resolve_trial_task_id(trial_dir, root, data, expected_ids)
+        task_id, used_explicit = _resolve_rec_task_id(rec, data, child_recs)
         for crec in child_recs:
             c_path, c_data, _, _ = crec["chosen"]
             c_rel_receipt = str(c_path.relative_to(root))
@@ -580,7 +638,7 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
                     artifacts.append(item)
             if not tests and crec["tests"]:
                 tests = crec["tests"]
-            if expected_ids and task_id not in expected_ids:
+            if not used_explicit and expected_ids and task_id not in expected_ids:
                 c_tid = _resolve_trial_task_id(crec["trial_dir"], root, c_data, expected_ids)
                 if c_tid in expected_ids:
                     task_id = c_tid
@@ -603,6 +661,17 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
                     msg = t.get("message") or t.get("trace") or ""
                     ft["sample_error"] = str(msg).strip().replace("\n", " ")[:240]
 
+    if explicit_task_col and (explicit_col_hits or explicit_col_misses):
+        if explicit_col_hits == 0:
+            warnings.append(
+                f"--task-col `{explicit_task_col}` was not found in any scanned receipt or trial metadata; "
+                "fell back to default task-ID resolution."
+            )
+        elif explicit_col_misses > 0:
+            warnings.append(
+                f"--task-col `{explicit_task_col}` was missing in {explicit_col_misses} trial(s); "
+                "fell back to default task-ID resolution for those trial(s)."
+            )
     if unscored_trials:
         warnings.append(
             f"Found {sum(unscored_trials.values())} unscored trial(s) without a recognized final score or pass flag: "
@@ -613,7 +682,16 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
             f"No scored receipts found under {root}. "
             "This does NOT mean zero benchmark tasks; pass a .csv or .jsonl file directly if present."
         )
-    res = _finalize("harbor_tree", tasks, threshold, warnings, full_score, parse_errors=parse_errors, conflicts=conflicts)
+    res = _finalize(
+        "harbor_tree",
+        tasks,
+        threshold,
+        warnings,
+        full_score,
+        parse_errors=parse_errors,
+        conflicts=conflicts,
+        explicit_task_col=explicit_task_col,
+    )
     res["unscored_trials_by_task"] = dict(sorted(unscored_trials.items()))
     for row in artifact_dossier:
         row["check_for"] = _check_for(row, root)
@@ -621,7 +699,12 @@ def scan_harbor_tree(root: pathlib.Path, threshold: float | None = None, full_sc
     return res
 
 
-def scan_jsonl(path: pathlib.Path, threshold: float | None = None, full_score: float | None = None) -> dict[str, Any]:
+def scan_jsonl(
+    path: pathlib.Path,
+    threshold: float | None = None,
+    full_score: float | None = None,
+    explicit_task_col: str | None = None,
+) -> dict[str, Any]:
     tasks: dict[str, dict[str, Any]] = defaultdict(_new_entry)
     first_keys: list[str] = []
     non_empty_lines = 0
@@ -647,10 +730,14 @@ def scan_jsonl(path: pathlib.Path, threshold: float | None = None, full_score: f
                 continue
             if not first_keys:
                 first_keys = sorted(row.keys())[:15]
-            task_id = _extract_receipt_task_id(row) or (str(row["id"]).strip() if row.get("id") not in (None, "") else "")
+            if explicit_task_col:
+                task_id = _extract_receipt_task_id(row, explicit_task_col=explicit_task_col) or ""
+            else:
+                task_id = _extract_receipt_task_id(row) or (str(row["id"]).strip() if row.get("id") not in (None, "") else "")
             if not task_id:
                 dropped += 1
-                parse_errors.append(f"{path.name}:{lineno}: missing task_id key")
+                missing_key = f"or invalid task key `{explicit_task_col}`" if explicit_task_col else "task_id key"
+                parse_errors.append(f"{path.name}:{lineno}: missing {missing_key}")
                 continue
             model = _extract_model_name(row) or next(
                 (str(row[k]).strip() for k in MODEL_COL_ALIASES if row.get(k) not in (None, "")),
@@ -673,12 +760,23 @@ def scan_jsonl(path: pathlib.Path, threshold: float | None = None, full_score: f
 
     warnings: list[str] = []
     if non_empty_lines > 0 and not any(t["trials"] for t in tasks.values()):
+        expected_task_desc = f"task key `{explicit_task_col}`" if explicit_task_col else f"task key in {TASK_COL_ALIASES}"
         warnings.append(
             f"Parsed {non_empty_lines} JSONL lines in {path.name} but matched 0 trials. "
-            f"Expected task key in {TASK_COL_ALIASES} and score/pass key in {REWARD_COL_ALIASES + PASS_BOOL_ALIASES}; "
+            f"Expected {expected_task_desc} and score/pass key in {REWARD_COL_ALIASES + PASS_BOOL_ALIASES}; "
             f"first record keys: {first_keys}."
         )
-    res = _finalize("jsonl", tasks, threshold, warnings, full_score, parse_errors=parse_errors, conflicts=conflicts, dropped=dropped)
+    res = _finalize(
+        "jsonl",
+        tasks,
+        threshold,
+        warnings,
+        full_score,
+        parse_errors=parse_errors,
+        conflicts=conflicts,
+        dropped=dropped,
+        explicit_task_col=explicit_task_col,
+    )
     res["artifact_dossier"] = dossier
     return res
 
@@ -753,7 +851,8 @@ def scan_csv(
         task_id = raw_tid.strip() if isinstance(raw_tid, str) else ""
         if not task_id:
             dropped += 1
-            parse_errors.append(f"{path.name}:{idx}: missing task_id value")
+            col_label = f"`{task_col}`" if explicit_task_col else "task_id"
+            parse_errors.append(f"{path.name}:{idx}: missing {col_label} value")
             continue
         if is_long_form:
             model = str(row.get(model_col, "unknown")).strip() if model_col else "unknown"
@@ -782,7 +881,17 @@ def scan_csv(
                 dropped += 1
                 parse_errors.append(f"{path.name}:{idx}: no valid model score for `{task_id}`")
 
-    res = _finalize("csv", tasks, threshold, warnings, full_score, parse_errors=parse_errors, conflicts=conflicts, dropped=dropped)
+    res = _finalize(
+        "csv",
+        tasks,
+        threshold,
+        warnings,
+        full_score,
+        parse_errors=parse_errors,
+        conflicts=conflicts,
+        dropped=dropped,
+        explicit_task_col=explicit_task_col,
+    )
     res["artifact_dossier"] = dossier
     if ignored_cols:
         res["ignored_csv_columns"] = ignored_cols
@@ -798,6 +907,7 @@ def _finalize(
     parse_errors: list[str] | None = None,
     conflicts: list[str] | None = None,
     dropped: int = 0,
+    explicit_task_col: str | None = None,
 ) -> dict[str, Any]:
     task_rows = []
     zero_full_credit = []
@@ -851,7 +961,7 @@ def _finalize(
             }
         )
     complete_scale = bool(task_rows) and all(t["full_credit_rate"] is not None for t in task_rows)
-    return {
+    out = {
         "format": fmt,
         "pass_threshold": threshold,
         "full_score": full_score,
@@ -871,6 +981,9 @@ def _finalize(
         "missing_trace_tasks": None,
         "tasks": task_rows,
     }
+    if explicit_task_col:
+        out["task_col"] = explicit_task_col
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -881,7 +994,7 @@ def main(argv: list[str] | None = None) -> int:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--task-ids", type=pathlib.Path, help="JSON array of all intended task IDs")
     scope.add_argument("--tasks-dir", help="Optional task directory to detect tasks missing from public traces")
-    parser.add_argument("--task-col", help="Explicit task ID column name for CSV input")
+    parser.add_argument("--task-col", help="Explicit task ID column or receipt JSON field name (CSV, JSONL, or run directories)")
     parser.add_argument("--pass-threshold", type=float, help="Official minimum passing score, if defined")
     parser.add_argument("--full-score", type=float, help="Official maximum score, if defined")
     parser.add_argument("--allow-unbounded", action="store_true", help="Allow wide-CSV score columns with values outside [0, 1]")
@@ -889,6 +1002,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=15, help="Number of anomalous tasks to print")
     args = parser.parse_args(argv)
 
+    if args.task_col is not None and not args.task_col.strip():
+        parser.error("--task-col must be a non-empty column or field name")
     if any(x is not None and not math.isfinite(x) for x in (args.pass_threshold, args.full_score)):
         parser.error("Score bounds must be finite")
     if args.pass_threshold is not None and args.full_score is not None and args.pass_threshold > args.full_score:
@@ -925,19 +1040,22 @@ def main(argv: list[str] | None = None) -> int:
             if disk_tasks:
                 expected_ids = set(disk_tasks)
 
-    if p.is_dir():
-        try:
+    try:
+        if p.is_dir():
             result = scan_harbor_tree(p, threshold=args.pass_threshold, full_score=args.full_score,
-                                      link_roots=args.allow_link_root, expected_ids=expected_ids)
-        except (OSError, RuntimeError, ValueError) as exc:
-            parser.error(str(exc))
-    elif p.suffix.lower() == ".jsonl":
-        result = scan_jsonl(p, threshold=args.pass_threshold, full_score=args.full_score)
-    elif p.suffix.lower() == ".csv":
-        result = scan_csv(p, threshold=args.pass_threshold, full_score=args.full_score, explicit_task_col=args.task_col, allow_unbounded=args.allow_unbounded)
-    else:
-        print(f"ERROR: unsupported input type: {p}", file=sys.stderr)
-        return 2
+                                      link_roots=args.allow_link_root, expected_ids=expected_ids,
+                                      explicit_task_col=args.task_col)
+        elif p.suffix.lower() == ".jsonl":
+            result = scan_jsonl(p, threshold=args.pass_threshold, full_score=args.full_score,
+                                explicit_task_col=args.task_col)
+        elif p.suffix.lower() == ".csv":
+            result = scan_csv(p, threshold=args.pass_threshold, full_score=args.full_score,
+                              explicit_task_col=args.task_col, allow_unbounded=args.allow_unbounded)
+        else:
+            print(f"ERROR: unsupported input type: {p}", file=sys.stderr)
+            return 2
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.error(str(exc))
 
     if args.task_ids:
         seen = {t["task_id"] for t in result["tasks"]}

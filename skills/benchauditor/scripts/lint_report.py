@@ -507,7 +507,7 @@ def check_citations(refs, location, roots=None):
     return errors
 
 
-def check_defect_proof(review, task, scope, roots):
+def check_defect_proof(review, task, scope, roots, *, summary_index=None, explicit_task_col=None):
     """Check the evidence link. Only the reviewer can establish causation."""
     label = f"{task['task_id']}/{review['id']}"
     primary = str(review["id"]).strip() == task.get("primary_finding")
@@ -531,13 +531,33 @@ def check_defect_proof(review, task, scope, roots):
     if roots:
         try:
             reference_file(receipt, roots, require_lines=True)
-            check_receipt(receipt, task["task_id"], roots, require_pass=False)
+            receipt_task_col = _resolve_receipt_task_col(
+                explicit_task_col,
+                str(task["task_id"]).strip(),
+                receipt,
+                summary_index,
+                roots=roots,
+            )
+            check_receipt(
+                receipt,
+                task["task_id"],
+                roots,
+                require_pass=False,
+                explicit_task_col=receipt_task_col,
+            )
         except (ValueError, OSError, RuntimeError) as exc:
             return [f"{label}: invalid grading receipt {receipt}: {exc}"]
     return []
 
 
-def lint_candidates_against_audit_json(candidates_data: Any, audit_data: dict[str, Any], roots=None) -> list[str]:
+def lint_candidates_against_audit_json(
+    candidates_data: Any,
+    audit_data: dict[str, Any],
+    roots=None,
+    *,
+    summary_index=None,
+    explicit_task_col: str | None = None,
+) -> list[str]:
     """Reconcile Hunter candidates.json against Judge audit.json finding_reviews."""
     errors: list[str] = []
     if not isinstance(candidates_data, dict):
@@ -635,7 +655,16 @@ def lint_candidates_against_audit_json(candidates_data: Any, audit_data: dict[st
             elif kind == "defect":
                 if st == "confirmed":
                     confirmed_defects.add(rid)
-                    errors.extend(check_defect_proof(rev, task, audit_data.get("scope_mode"), roots))
+                    errors.extend(
+                        check_defect_proof(
+                            rev,
+                            task,
+                            audit_data.get("scope_mode"),
+                            roots,
+                            summary_index=summary_index,
+                            explicit_task_col=explicit_task_col,
+                        )
+                    )
                 elif st == "unresolved":
                     unresolved_defect = True
             if not rs:
@@ -759,10 +788,11 @@ def _discover_trace_summaries(
                 found.append(p)
         return found, errors
 
-    search_dirs = [audit_path.parent]
+    resolved_parent = audit_path.resolve().parent
+    search_dirs = [resolved_parent]
     # Support standard `review_batches.py split` layout: <out>/batches/<0001>/audit.json
-    if audit_path.parent.parent.name == "batches":
-        search_dirs.append(audit_path.parent.parent.parent)
+    if resolved_parent.parent.name == "batches":
+        search_dirs.append(resolved_parent.parent.parent)
 
     found = []
     seen = set()
@@ -867,7 +897,19 @@ def lint_run_facts(
     return errors
 
 
-def lint_inputs(audit_path, audit, candidates_path=None, ids_path=None, run_facts_path=None, *, hunter_finish=None, roots=None, trace_summaries=None):
+def lint_inputs(
+    audit_path,
+    audit,
+    candidates_path=None,
+    ids_path=None,
+    run_facts_path=None,
+    *,
+    hunter_finish=None,
+    roots=None,
+    trace_summaries=None,
+    summary_index=None,
+    explicit_task_col=None,
+):
     """Reconcile the review stages with the independently enumerated scope."""
     errors = []
     ids_path = ids_path or audit_path.with_name("task_ids.json")
@@ -894,7 +936,15 @@ def lint_inputs(audit_path, audit, candidates_path=None, ids_path=None, run_fact
     try:
         candidates = parse_stage_json(candidates_path.read_text(encoding="utf-8-sig"), finish_reason=hunter_finish)
         if isinstance(audit, dict):
-            errors.extend(lint_candidates_against_audit_json(candidates, audit, roots))
+            errors.extend(
+                lint_candidates_against_audit_json(
+                    candidates,
+                    audit,
+                    roots,
+                    summary_index=summary_index,
+                    explicit_task_col=explicit_task_col,
+                )
+            )
     except (OSError, ValueError) as exc:
         errors.append(f"Cannot read candidates {candidates_path}: {exc}")
 
@@ -930,6 +980,7 @@ def add_checks(ap):
                     help="Optional Hunter run_facts.json (default: run_facts.json beside audit.json when present)")
     ap.add_argument("--trace-summary", action="append", default=[], type=pathlib.Path,
                     help="Optional trace_summary JSON file(s) used to verify run_facts obligations (repeatable; default auto-discovers trace_summary*.json)")
+    ap.add_argument("--task-col", help="Explicit task ID column or receipt JSON field name (overrides task_col recorded in trace_summary*.json)")
     ap.add_argument("--finish-reason", help="Judge completion signal from the host")
     ap.add_argument("--hunter-finish-reason", help="Hunter completion signal from the host")
 
@@ -960,11 +1011,13 @@ def _load_trace_summary_index(
     audit_path: pathlib.Path,
     trace_summaries: list[pathlib.Path] | None,
 ) -> dict[str, Any]:
-    """Index artifact_dossier entries and pass thresholds from all linked trace_summary*.json files."""
+    """Index artifact_dossier entries, pass thresholds, and task_col from all linked trace_summary*.json files."""
     summary_paths, _ = _discover_trace_summaries(audit_path, trace_summaries)
     by_task: dict[str, list[dict[str, Any]]] = {}
     task_thresholds: dict[str, set[float]] = {}
     global_thresholds: set[float] = set()
+    task_cols: dict[str, set[str | None]] = {}
+    global_task_cols: set[str | None] = set()
     for sp in summary_paths:
         try:
             summary = strict_json(sp.read_text(encoding="utf-8-sig"))
@@ -976,9 +1029,15 @@ def _load_trace_summary_index(
         th = float(raw_th) if isinstance(raw_th, (int, float)) and not isinstance(raw_th, bool) else None
         if th is not None:
             global_thresholds.add(th)
+        raw_tc = summary.get("task_col")
+        tc = raw_tc if isinstance(raw_tc, str) and raw_tc.strip() else None
+        global_task_cols.add(tc)
         for row in summary.get("tasks") or []:
-            if isinstance(row, dict) and isinstance(row.get("task_id"), str) and th is not None:
-                task_thresholds.setdefault(row["task_id"], set()).add(th)
+            if isinstance(row, dict) and isinstance(row.get("task_id"), str) and row["task_id"].strip():
+                rtid = row["task_id"].strip()
+                if th is not None:
+                    task_thresholds.setdefault(rtid, set()).add(th)
+                task_cols.setdefault(rtid, set()).add(tc)
         for drow in summary.get("artifact_dossier") or []:
             if not isinstance(drow, dict):
                 continue
@@ -988,6 +1047,7 @@ def _load_trace_summary_index(
             tid = tid.strip()
             if th is not None:
                 task_thresholds.setdefault(tid, set()).add(th)
+            task_cols.setdefault(tid, set()).add(tc)
             raw_rec = drow.get("receipt")
             rec_file, rec_start, rec_end = (parse_ref_lines(raw_rec) if isinstance(raw_rec, str) and raw_rec.strip() else (None, None, None))
             artifacts = [a for a in (drow.get("artifacts") or []) if isinstance(a, str) and a.strip()]
@@ -1000,13 +1060,39 @@ def _load_trace_summary_index(
                 "explicit_passed": drow.get("explicit_passed"),
                 "passed": drow.get("passed"),
                 "threshold": th,
+                "task_col": tc,
             }
             by_task.setdefault(tid, []).append(entry)
     return {
         "by_task": by_task,
         "task_thresholds": task_thresholds,
         "global_thresholds": global_thresholds,
+        "task_cols": task_cols,
+        "global_task_cols": global_task_cols,
     }
+
+
+def _resolve_receipt_task_col(
+    cli_task_col: str | None,
+    tid: str,
+    ref: str,
+    summary_index: dict[str, Any] | None,
+    roots=None,
+) -> str | None:
+    if cli_task_col:
+        return cli_task_col
+    if not summary_index:
+        return None
+    matched = _match_dossier_entries(tid, ref, summary_index, roots=roots)
+    if matched:
+        m_cols = {m.get("task_col") for m in matched}
+        return next(iter(m_cols)) if len(m_cols) == 1 else None
+    task_cols_map = summary_index.get("task_cols") or {}
+    if tid in task_cols_map:
+        t_cols = task_cols_map[tid]
+        return next(iter(t_cols)) if len(t_cols) == 1 else None
+    g_cols = summary_index.get("global_task_cols") or set()
+    return next(iter(g_cols)) if len(g_cols) == 1 else None
 
 
 def _match_dossier_entries(
@@ -1046,14 +1132,19 @@ def load_checked(args):
     except (ValueError, OSError, RuntimeError) as exc:
         return None, [f"Cannot load audit or evidence roots: {exc}"]
     errors = lint_audit_json(audit)
+    cli_task_col = getattr(args, "task_col", None)
+    if cli_task_col is not None and not str(cli_task_col).strip():
+        return None, ["--task-col must be a non-empty column or field name"]
     trace_summaries = getattr(args, "trace_summary", None) or None
+    summary_index = _load_trace_summary_index(path, trace_summaries)
     errors.extend(lint_inputs(path, audit, args.candidates, args.task_ids,
                               getattr(args, "run_facts", None),
                               hunter_finish=args.hunter_finish_reason, roots=roots,
-                              trace_summaries=trace_summaries))
+                              trace_summaries=trace_summaries,
+                              summary_index=summary_index,
+                              explicit_task_col=cli_task_col))
     if errors:
         return None, errors
-    summary_index = _load_trace_summary_index(path, trace_summaries)
     for task in audit["tasks"]:
         if task["verdict"].strip() != "Accepted":
             errors.extend(check_citations(task.get("evidence"), task["task_id"], roots))
@@ -1087,6 +1178,7 @@ def load_checked(args):
                             f"Accepted task {tid}: {item}: Receipt did not pass in trace_summary and cannot back pass-verified"
                         )
                         continue
+            receipt_task_col = _resolve_receipt_task_col(cli_task_col, tid, item, summary_index, roots=roots)
             try:
                 status = check_receipt(
                     item,
@@ -1095,6 +1187,7 @@ def load_checked(args):
                     require_pass=(basis == "pass-verified"),
                     require_graded=(len(refs) == 1),
                     pass_threshold=item_th,
+                    explicit_task_col=receipt_task_col,
                 )
                 if len(refs) > 1:
                     # For paired citations, check if at least one item provides a graded receipt
@@ -1106,6 +1199,7 @@ def load_checked(args):
                             require_pass=(basis == "pass-verified"),
                             require_graded=True,
                             pass_threshold=item_th,
+                            explicit_task_col=receipt_task_col,
                         )
                         graded_count += 1
                     except ValueError:
@@ -1143,7 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
         errs.extend(problems)
         if adata is not None:
             errs.extend(lint_report_against_audit_json(md_text, adata))
-    elif args.candidates or args.task_ids or args.run_facts or args.finish_reason or args.hunter_finish_reason or args.allow_link_root:
+    elif args.candidates or args.task_ids or args.run_facts or args.finish_reason or args.hunter_finish_reason or args.allow_link_root or args.task_col is not None:
         errs.append("Structured checks require --audit-json")
     else:
         print("Markdown only. Coverage, candidates and receipts were not checked.", file=sys.stderr)

@@ -1887,6 +1887,380 @@ class TestReleaseIntegrityFixes(unittest.TestCase):
             res_demo = scan_traces.scan_harbor_tree(ba_dir / "examples" / "mini-bench" / "traces", threshold=1.0, full_score=1.0)
             self.assertEqual([r["task_id"] for r in res_demo["tasks"]], ["demo-task"])
 
+    def test_scan_explicit_task_col_for_tree_jsonl_csv_and_pipeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # 1. Run directory: custom field ("case_key") with colliding task_id, sibling receipt, nested metadata,
+            #    trial meta file (index-row.json), linked child receipt, unscored trial, and ancestor-override guard.
+            t_a = root / "tree" / "model-a" / "run_alpha"
+            t_a.mkdir(parents=True)
+            (t_a / "result.json").write_text(
+                json.dumps({"case_key": "case-a", "task_id": "run_alpha", "score": 35.0}),
+                encoding="utf-8",
+            )
+
+            # Primary reward.txt with custom field inside nested metadata of sibling result.json
+            t_b = root / "tree" / "model-b" / "run_beta"
+            (t_b / "verifier").mkdir(parents=True)
+            (t_b / "verifier" / "reward.txt").write_text("10.0\n", encoding="utf-8")
+            (t_b / "result.json").write_text(
+                json.dumps({"metadata": {"case_key": "case-b"}, "score": 10.0}),
+                encoding="utf-8",
+            )
+
+            # Trial meta file (index-row.json) providing explicit key when primary reward.json lacks it
+            t_meta = root / "tree" / "model-b" / "run_gamma"
+            t_meta.mkdir(parents=True)
+            (t_meta / "reward.json").write_text(json.dumps({"reward": 1.0, "passed": True}), encoding="utf-8")
+            (t_meta / "index-row.json").write_text(
+                json.dumps({"config": {"case_key": {"name": "case-meta"}}}),
+                encoding="utf-8",
+            )
+
+            # Linked wrapper + child receipt: explicit key lives on child receipt; must not double-count or warn
+            t_wrap = root / "tree" / "model-a" / "run_wrapped"
+            t_child = t_wrap / "inner"
+            t_child.mkdir(parents=True)
+            (t_child / "result.json").write_text(
+                json.dumps({"case_key": "case-linked", "score": 50.0, "passed": True}),
+                encoding="utf-8",
+            )
+            (t_wrap / "verifier-result.json").write_text(
+                json.dumps({"score": 50.0, "passed": True, "child_ref": "inner/result.json"}),
+                encoding="utf-8",
+            )
+
+            # Unscored trial with explicit field still groups under explicit task ID
+            t_u = root / "tree" / "model-a" / "run_crash"
+            t_u.mkdir(parents=True)
+            (t_u / "result.json").write_text(
+                json.dumps({"case_key": "case-b", "score": None, "error": "timeout"}),
+                encoding="utf-8",
+            )
+
+            # Explicit value outside expected_ids must NOT be overwritten by an ancestor folder matching expected_ids
+            t_out = root / "tree" / "case-a" / "run_unexpected"
+            t_out.mkdir(parents=True)
+            (t_out / "result.json").write_text(json.dumps({"case_key": "case-z", "score": 1.0}), encoding="utf-8")
+
+            # Without --task-col, legacy behavior is unchanged and task_col is omitted from summary
+            res_default = scan_traces.scan_harbor_tree(root / "tree", expected_ids={"case-a", "case-b"}, full_score=100.0)
+            self.assertNotIn("task_col", res_default)
+            default_tids = {r["task_id"] for r in res_default["tasks"]}
+            self.assertEqual(default_tids, {"run_alpha", "run_beta", "run_gamma", "run_wrapped", "case-a"})
+
+            # With --task-col case_key, all 5 scored tasks + unscored trial resolve cleanly with 0 --task-col warnings
+            res_key = scan_traces.scan_harbor_tree(
+                root / "tree",
+                expected_ids={"case-a", "case-b", "case-meta", "case-linked"},
+                full_score=100.0,
+                explicit_task_col="case_key",
+            )
+            self.assertEqual(res_key.get("task_col"), "case_key")
+            self.assertEqual(res_key["total_trials"], 5)
+            self.assertEqual(
+                {r["task_id"] for r in res_key["tasks"]},
+                {"case-a", "case-b", "case-meta", "case-linked", "case-z"},
+            )
+            self.assertEqual(res_key["unscored_trials_by_task"], {"case-b": 1})
+            self.assertFalse(any("--task-col" in w for w in res_key["warnings"]), res_key["warnings"])
+
+            # Non-matching --task-col warns clearly and falls back safely
+            res_typo = scan_traces.scan_harbor_tree(root / "tree", explicit_task_col="missing_key")
+            self.assertTrue(any("not found in any scanned receipt" in w for w in res_typo["warnings"]), res_typo["warnings"])
+
+            # Invalid scalar/empty values under explicit --task-col are rejected safely (int 0 allowed; bool/float/blank rejected)
+            for name, val in (
+                ("bad_true", True),
+                ("bad_false", False),
+                ("bad_float", 3.14),
+                ("bad_empty", ""),
+                ("bad_spaces", "   "),
+                ("int_zero", 0),
+            ):
+                d = root / "edge_tree" / name
+                d.mkdir(parents=True)
+                (d / "result.json").write_text(json.dumps({"case_key": val, "score": 2.0}), encoding="utf-8")
+            res_edge = scan_traces.scan_harbor_tree(root / "edge_tree", explicit_task_col="case_key")
+            self.assertEqual(
+                {r["task_id"] for r in res_edge["tasks"]},
+                {"0", "bad_true", "bad_false", "bad_float", "bad_empty", "bad_spaces"},
+            )
+            self.assertTrue(any("missing in 5 trial(s)" in w for w in res_edge["warnings"]), res_edge["warnings"])
+
+            # 2. JSONL with --task-col (overrides task_id, supports int 0, metadata, structured dict; rejects invalid without fallback)
+            jp = root / "runs.jsonl"
+            jp.write_text(
+                "\n".join([
+                    json.dumps({"task_id": "ignored", "case_key": "case-a", "model": "m1", "score": 40.0, "passed": True}),
+                    json.dumps({"metadata": {"case_key": 0}, "model": "m2", "score": 5.0}),
+                    json.dumps({"meta": {"case_key": {"name": "case-dict"}}, "model": "m2", "score": 9.0}),
+                    json.dumps({"task_id": "drop_true", "case_key": True, "model": "m1", "score": 1.0}),
+                    json.dumps({"task_id": "drop_float", "case_key": 3.14, "model": "m1", "score": 1.0}),
+                    json.dumps({"task_id": "drop_missing", "model": "m1", "score": 1.0}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            res_jl = scan_traces.scan_jsonl(jp, explicit_task_col="case_key")
+            self.assertEqual(res_jl.get("task_col"), "case_key")
+            self.assertEqual({r["task_id"] for r in res_jl["tasks"]}, {"0", "case-a", "case-dict"})
+            self.assertEqual(res_jl["dropped_record_count"], 3)
+            self.assertEqual(res_jl["parse_error_count"], 3)
+            self.assertTrue(all("missing or invalid task key `case_key`" in e for e in res_jl["parse_errors"]), res_jl["parse_errors"])
+
+            res_jl_none = scan_traces.scan_jsonl(jp, explicit_task_col="no_such_key")
+            self.assertEqual(res_jl_none["total_trials"], 0)
+            self.assertTrue(any("Expected task key `no_such_key`" in w for w in res_jl_none["warnings"]), res_jl_none["warnings"])
+
+            # 3. CSV with --task-col (valid, blank row error naming column, and missing header CLI exit 2)
+            cp = root / "runs.csv"
+            cp.write_text(
+                "id,case_key,model,score,passed\nrun_001,case-a,m1,40.0,true\nrun_002,,m1,10.0,false\n",
+                encoding="utf-8",
+            )
+            res_csv = scan_traces.scan_csv(cp, explicit_task_col="case_key")
+            self.assertEqual(res_csv.get("task_col"), "case_key")
+            self.assertEqual([t["task_id"] for t in res_csv["tasks"]], ["case-a"])
+            self.assertTrue(any("missing `case_key` value" in e for e in res_csv["parse_errors"]), res_csv["parse_errors"])
+
+            with self.assertRaises(SystemExit) as cm_csv:
+                scan_traces.main([str(cp), "--task-col", "nonexistent_col"])
+            self.assertEqual(cm_csv.exception.code, 2)
+            with self.assertRaises(SystemExit) as cm_blank:
+                scan_traces.main([str(root / "tree"), "--task-col", "   "])
+            self.assertEqual(cm_blank.exception.code, 2)
+
+            # 4. End-to-end scan_traces -> render_report -> lint_report -> check_receipt with --task-col
+            (root / "grader.py").write_text("assert True\n", encoding="utf-8")
+            (root / "zero_id.json").write_text(json.dumps({"task_id": 0, "score": 5.0, "passed": True}), encoding="utf-8")
+            roots = lint_report.trusted_dirs((root,))
+            # Integer task_id=0 accepted only under explicit_task_col="task_id"
+            self.assertEqual(
+                lint_report.check_receipt("zero_id.json", "0", roots, require_pass=True, explicit_task_col="task_id"),
+                "local",
+            )
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("zero_id.json", "0", roots, require_pass=True)
+            # Cross-task spoofing blocked under explicit_task_col across JSON, JSONL, and CSV
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("tree/case-a/run_unexpected/result.json", "case-a", roots, require_pass=False, explicit_task_col="case_key")
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("runs.jsonl:1", "case-b", roots, require_pass=True, explicit_task_col="case_key")
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("runs.csv:2", "case-b", roots, require_pass=True, explicit_task_col="case_key")
+            # Colliding task_id/id succeeds under explicit_task_col across JSON, JSONL, and CSV
+            self.assertEqual(
+                lint_report.check_receipt("tree/model-a/run_alpha/result.json", "case-a", roots, require_pass=False, explicit_task_col="case_key"),
+                "local",
+            )
+            self.assertEqual(
+                lint_report.check_receipt("runs.jsonl:1", "case-a", roots, require_pass=True, explicit_task_col="case_key"),
+                "local",
+            )
+            self.assertEqual(
+                lint_report.check_receipt("runs.csv:2", "case-a", roots, require_pass=True, explicit_task_col="case_key"),
+                "local",
+            )
+
+            # Full pipeline with auto-discovered trace_summary.json carrying task_col="case_key"
+            out_dir = root / "audit_out"
+            out_dir.mkdir()
+            ids_path = out_dir / "task_ids.json"
+            ids_path.write_text(json.dumps(["case-a", "case-b"]), encoding="utf-8")
+            sum_path = out_dir / "trace_summary.json"
+            rc_scan = scan_traces.main([
+                str(root / "tree"),
+                "--task-ids", str(ids_path),
+                "--task-col", "case_key",
+                "--full-score", "100",
+                "--out", str(sum_path),
+            ])
+            self.assertEqual(rc_scan, 0)
+            (out_dir / "candidates.json").write_text(
+                json.dumps({
+                    "case-a": [],
+                    "case-b": [{
+                        "id": "F1",
+                        "claim": "Unstated rule deducted points.",
+                        "trace_check": "Run beta scored 10/100.",
+                        "evidence": ["grader.py:1", "tree/model-b/run_beta/result.json:1"],
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            (out_dir / "run_facts.json").write_text(
+                json.dumps({
+                    "case-a": [{"gate": "grader.py:1", "submitted_excerpt": "tree/model-a/run_alpha/result.json:1", "expected_or_error": "35/100"}],
+                    "case-b": [{"gate": "grader.py:1", "submitted_excerpt": "tree/model-b/run_beta/result.json:1", "expected_or_error": "10/100"}],
+                }),
+                encoding="utf-8",
+            )
+            ap = out_dir / "audit.json"
+            ap.write_text(
+                json.dumps({
+                    "benchmark": "CustomKeyBench",
+                    "version": "v1",
+                    "scope_mode": "Trace-Backed",
+                    "trace_sources": ["tree"],
+                    "counter_review_method": "Independent Judge.",
+                    "boundaries": ["Unit test."],
+                    "tasks": [
+                        {
+                            "task_id": "case-a",
+                            "verdict": "Accepted",
+                            "category": "None",
+                            "evidence_basis": "continuous-scored",
+                            "execution_receipt": "tree/model-a/run_alpha/result.json",
+                            "finding_reviews": [],
+                            "summary": "Verified continuous score.",
+                        },
+                        {
+                            "task_id": "case-b",
+                            "verdict": "Refused",
+                            "category": "C2",
+                            "primary_finding": "F1",
+                            "fault_location": "Evaluator",
+                            "persistence": "Persistent",
+                            "evidence": ["grader.py:1", "tree/model-b/run_beta/result.json:1"],
+                            "finding_reviews": [{
+                                "id": "F1",
+                                "status": "confirmed",
+                                "kind": "defect",
+                                "basis": "observed",
+                                "receipt": "tree/model-b/run_beta/result.json:1",
+                                "reason": "Observed deduction on compliant output.",
+                            }],
+                            "summary": "Confirmed C2 deduction.",
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            rp = out_dir / "report.md"
+            self.assertEqual(render_report.main([str(ap), "--out", str(rp), "--evidence-root", str(root)]), 0)
+            self.assertEqual(lint_report.main([str(rp), "--audit-json", str(ap), "--evidence-root", str(root)]), 0)
+
+            # Spoofed cross-task receipt in audit.json MUST fail render_report via auto-discovered task_col
+            bad_ap = out_dir / "audit_spoof.json"
+            bad_data = json.loads(ap.read_text(encoding="utf-8"))
+            bad_data["tasks"][0]["execution_receipt"] = "tree/case-a/run_unexpected/result.json"
+            bad_ap.write_text(json.dumps(bad_data), encoding="utf-8")
+            self.assertEqual(render_report.main([str(bad_ap), "--out", str(out_dir / "bad.md"), "--evidence-root", str(root)]), 1)
+
+            # Standalone lint without trace_summary.json works via CLI --task-col and rejects blank --task-col
+            sum_path.unlink()
+            self.assertEqual(
+                lint_report.main([str(rp), "--audit-json", str(ap), "--evidence-root", str(root), "--task-col", "case_key"]),
+                0,
+            )
+            self.assertEqual(
+                lint_report.main([str(rp), "--audit-json", str(ap), "--evidence-root", str(root), "--task-col", "   "]),
+                1,
+            )
+            # Empty --task-col without --audit-json must also fail (requires --audit-json)
+            self.assertEqual(lint_report.main([str(rp), "--task-col", ""]), 1)
+
+            # 5. Adversarial regressions: empty/null explicit key bypass, opaque task dict + instance_id,
+            #    multi-summary task_col isolation, and relative audit.json inside batches/0001/
+            empty_jl = root / "empty_key.jsonl"
+            empty_jl.write_text(
+                "\n".join([
+                    json.dumps({"case_key": "case-a", "score": 0.0, "passed": False}),
+                    json.dumps({"case_key": "", "score": 1.0, "passed": True}),
+                    json.dumps({"case_key": None, "score": 1.0, "passed": True}),
+                    json.dumps({"id": "case-a", "case_key": "", "score": 1.0, "passed": True}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            (root / "empty_single.json").write_text(
+                json.dumps({"case_key": "", "task_id": "case-a", "score": 1.0, "passed": True}),
+                encoding="utf-8",
+            )
+            for bad_ref in ("empty_key.jsonl:2", "empty_key.jsonl:3", "empty_key.jsonl:4", "empty_key.jsonl", "empty_single.json"):
+                with self.assertRaises(ValueError, msg=bad_ref):
+                    lint_report.check_receipt(bad_ref, "case-a", roots, require_pass=True, explicit_task_col="case_key")
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("empty_key.jsonl", "nonexistent-task", roots, require_pass=True, explicit_task_col="case_key")
+
+            # Opaque `task` dict must NOT mask `instance_id` when --task-col is omitted
+            swe_jl = root / "swe.jsonl"
+            swe_jl.write_text(
+                json.dumps({"task": {"repo": "org/a"}, "instance_id": "inst-1", "passed": False}) + "\n"
+                + json.dumps({"task": {"repo": "org/b"}, "instance_id": "inst-2", "passed": True}) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("swe.jsonl", "inst-1", roots, require_pass=True)
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("swe.jsonl", "missing-inst", roots, require_pass=True)
+            with self.assertRaises(ValueError):
+                lint_report.check_receipt("swe.jsonl:2", "inst-1", roots, require_pass=True)
+            self.assertEqual(lint_report.check_receipt("swe.jsonl", "inst-2", roots, require_pass=True), "local")
+
+            # Multi-summary isolation: Summary 1 has task_col="case_key", Summary 2 has no task_col
+            ms_dir = root / "multi_sum"
+            ms_dir.mkdir()
+            (ms_dir / "trace_summary_1.json").write_text(
+                json.dumps({
+                    "task_col": "case_key",
+                    "tasks": [{"task_id": "t1"}],
+                    "artifact_dossier": [{"task_id": "t1", "receipt": "a/t1/result.json", "artifacts": [], "reward": 1.0, "passed": True}],
+                }),
+                encoding="utf-8",
+            )
+            (ms_dir / "trace_summary_2.json").write_text(
+                json.dumps({
+                    "tasks": [{"task_id": "t2"}],
+                    "artifact_dossier": [{"task_id": "t2", "receipt": "b/t2/verifier/reward.txt", "artifacts": ["b/t2/result.json"], "reward": 1.0, "passed": True}],
+                }),
+                encoding="utf-8",
+            )
+            ms_idx = lint_report._load_trace_summary_index(ms_dir / "audit.json", None)
+            self.assertEqual(lint_report._resolve_receipt_task_col(None, "t1", "a/t1/result.json", ms_idx, roots=roots), "case_key")
+            self.assertIsNone(lint_report._resolve_receipt_task_col(None, "t2", "b/t2/result.json", ms_idx, roots=roots))
+            self.assertIsNone(lint_report._resolve_receipt_task_col(None, "t_other", "c/result.json", ms_idx, roots=roots))
+
+            # Relative audit.json inside batches/0001/ still discovers ../../trace_summary.json and its task_col
+            b_root = root / "batched_out"
+            b_part = b_root / "batches" / "0001"
+            b_part.mkdir(parents=True)
+            (b_root / "trace_summary.json").write_text(
+                json.dumps({"task_col": "case_key", "tasks": [{"task_id": "case-a"}], "artifact_dossier": []}),
+                encoding="utf-8",
+            )
+            (b_part / "task_ids.json").write_text(json.dumps(["case-a"]), encoding="utf-8")
+            (b_part / "candidates.json").write_text(json.dumps({"case-a": []}), encoding="utf-8")
+            (b_part / "audit.json").write_text(
+                json.dumps({
+                    "benchmark": "BatchedCustomKey",
+                    "version": "v1",
+                    "scope_mode": "Trace-Backed",
+                    "trace_sources": ["tree"],
+                    "counter_review_method": "Independent Judge.",
+                    "boundaries": ["Unit test."],
+                    "tasks": [{
+                        "task_id": "case-a",
+                        "verdict": "Accepted",
+                        "category": "None",
+                        "evidence_basis": "continuous-scored",
+                        "execution_receipt": "tree/model-a/run_alpha/result.json",
+                        "finding_reviews": [],
+                        "summary": "Verified.",
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            old_cwd = pathlib.Path.cwd()
+            try:
+                import os
+                os.chdir(b_part)
+                self.assertEqual(
+                    render_report.main(["audit.json", "--out", "report.md", "--evidence-root", str(root)]),
+                    0,
+                )
+            finally:
+                os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, buffer=True)

@@ -15,6 +15,7 @@ PASS_FLAG_KEYS = ("passed", "pass", "success", "is_passed", "resolved", "all_pas
 SCORE_KEYS = ("reward", "score", "final_score", "metric", "final_reward")
 TASK_ID_KEYS = ("task_id", "task_name", "taskid", "task", "instance_id", "problem_id", "question_id")
 NESTED_RECEIPT_SECTIONS = ("verifier", "summary", "result", "task", "evaluation", "value", "verifier_result")
+EXPLICIT_TASK_SECTIONS = ("meta", "metadata", "config", *NESTED_RECEIPT_SECTIONS)
 STATUS_KEYS = ("outcome", "status", "state", "result_status")
 _FAIL_STRINGS = frozenset(("false", "0", "fail", "failed", "no"))
 _PASS_STRINGS = frozenset(("true", "1", "pass", "passed", "yes"))
@@ -139,6 +140,61 @@ def extract_task_id(val: Any) -> str | None:
     return None
 
 
+def extract_explicit_task_id(val: Any) -> str | None:
+    """Extract a task ID from an explicitly requested field (string, structured dict, or non-bool int)."""
+    tid = extract_task_id(val)
+    if tid:
+        return tid
+    if isinstance(val, int) and not isinstance(val, bool):
+        return str(val)
+    return None
+
+
+def extract_explicit_key_from_dict(data: dict[str, Any], key: str) -> str | None:
+    """Extract a task ID from an explicit key at top-level or inside standard nested receipt sections."""
+    if not isinstance(data, dict):
+        return None
+    if key in data:
+        tid = extract_explicit_task_id(data[key])
+        if tid:
+            return tid
+    for section_key in EXPLICIT_TASK_SECTIONS:
+        sec = data.get(section_key)
+        if isinstance(sec, dict) and key in sec:
+            tid = extract_explicit_task_id(sec[key])
+            if tid:
+                return tid
+    return None
+
+
+def _dict_row_task_id(
+    obj: dict[str, Any],
+    explicit_task_col: str | None = None,
+    *,
+    allow_id_key: bool = False,
+) -> tuple[str | None, str | None]:
+    """Return (key_name, extracted_tid) for receipt identity checks."""
+    if explicit_task_col:
+        extracted = extract_explicit_key_from_dict(obj, explicit_task_col)
+        if extracted is not None:
+            return explicit_task_col, extracted
+        if explicit_task_col in obj:
+            return explicit_task_col, None
+        for section_key in EXPLICIT_TASK_SECTIONS:
+            sec = obj.get(section_key)
+            if isinstance(sec, dict) and explicit_task_col in sec:
+                return explicit_task_col, None
+    if "task_id" in obj and obj["task_id"] is not None:
+        return "task_id", extract_task_id(obj["task_id"])
+    keys = (*TASK_ID_KEYS[1:], "id") if allow_id_key else TASK_ID_KEYS[1:]
+    for key in keys:
+        if key in obj and obj[key] not in (None, ""):
+            extracted = extract_task_id(obj[key])
+            if extracted is not None:
+                return key, extracted
+    return None, None
+
+
 def parse_pass_bool(val: Any) -> bool | None:
     if val is None or val == "":
         return None
@@ -238,20 +294,12 @@ def _check_dict_receipt(
     require_graded: bool = False,
     pass_threshold: float | None = None,
     allow_id_key: bool = False,
+    explicit_task_col: str | None = None,
 ) -> None:
-    # Identity check: verify explicit task_id (supporting Harbor dict objects) or fallback task keys
-    if "task_id" in obj and obj["task_id"] is not None:
-        extracted = extract_task_id(obj["task_id"])
-        if extracted != task_id:
-            raise ValueError("Receipt task_id differs from the ledger")
-    else:
-        keys = (*TASK_ID_KEYS[1:], "id") if allow_id_key else TASK_ID_KEYS[1:]
-        for key in keys:
-            if key in obj and obj[key] not in (None, ""):
-                extracted = extract_task_id(obj[key])
-                if extracted is not None and extracted != task_id:
-                    raise ValueError(f"Receipt {key} differs from the ledger")
-                break
+    # Identity check: prefer explicit --task-col when present, else standard task_id / TASK_ID_KEYS
+    id_key, extracted = _dict_row_task_id(obj, explicit_task_col, allow_id_key=allow_id_key)
+    if id_key is not None and extracted != task_id:
+        raise ValueError(f"Receipt {id_key} differs from the ledger")
     score = extract_score(obj)
     flag_info = explicit_pass_flag(obj)
     fail_status = execution_failure_status(obj)
@@ -278,6 +326,7 @@ def _check_jsonl_receipt(
     require_pass: bool,
     require_graded: bool = False,
     pass_threshold: float | None = None,
+    explicit_task_col: str | None = None,
 ) -> str:
     if start is not None and end is not None:
         matched_lines: list[str] = []
@@ -305,6 +354,7 @@ def _check_jsonl_receipt(
                 require_graded=require_graded,
                 pass_threshold=pass_threshold,
                 allow_id_key=True,
+                explicit_task_col=explicit_task_col,
             )
         return "local"
 
@@ -327,14 +377,10 @@ def _check_jsonl_receipt(
     matching = []
     has_task_key = False
     for row in rows:
-        rtid = None
-        for k in (*TASK_ID_KEYS, "id"):
-            if row.get(k) not in (None, ""):
-                rtid = extract_task_id(row[k])
-                if rtid is not None:
-                    has_task_key = True
-                    break
-        if rtid == task_id or rtid is None:
+        id_key, rtid = _dict_row_task_id(row, explicit_task_col, allow_id_key=True)
+        if id_key is not None:
+            has_task_key = True
+        if rtid == task_id or id_key is None:
             matching.append(row)
     if has_task_key and not matching:
         raise ValueError("Receipt task_id differs from the ledger")
@@ -370,6 +416,7 @@ def _check_csv_receipt(
     require_pass: bool,
     require_graded: bool = False,
     pass_threshold: float | None = None,
+    explicit_task_col: str | None = None,
 ) -> str:
     with path.open("rb") as stream:
         raw = stream.read(1_000_001)
@@ -394,12 +441,17 @@ def _check_csv_receipt(
     if not rows_with_lines:
         raise ValueError("Empty receipt")
 
+    explicit_csv_key = explicit_task_col.lower().strip() if explicit_task_col else None
+
     def _validate_csv_row(row: dict[str, str]) -> tuple[str | None, tuple[str, bool] | None, float | None, bool]:
         rtid = None
-        for k in (*TASK_ID_KEYS, "id"):
-            if k in row and row[k]:
-                rtid = row[k]
-                break
+        if explicit_csv_key and explicit_csv_key in row:
+            rtid = row[explicit_csv_key]
+        else:
+            for k in (*TASK_ID_KEYS, "id"):
+                if k in row and row[k]:
+                    rtid = row[k]
+                    break
         flag_info = None
         graded = False
         for k in PASS_FLAG_KEYS:
@@ -481,7 +533,16 @@ def _check_csv_receipt(
     return "local"
 
 
-def check_receipt(ref, task_id, roots, *, require_pass=True, require_graded=None, pass_threshold=None):
+def check_receipt(
+    ref,
+    task_id,
+    roots,
+    *,
+    require_pass=True,
+    require_graded=None,
+    pass_threshold=None,
+    explicit_task_col=None,
+):
     """Check local evidence without guessing an unspecified pass threshold or fetching URLs."""
     if require_graded is None:
         require_graded = bool(require_pass)
@@ -499,6 +560,7 @@ def check_receipt(ref, task_id, roots, *, require_pass=True, require_graded=None
             require_pass=require_pass,
             require_graded=require_graded,
             pass_threshold=pass_threshold,
+            explicit_task_col=explicit_task_col,
         )
     if suffix == ".csv":
         return _check_csv_receipt(
@@ -509,6 +571,7 @@ def check_receipt(ref, task_id, roots, *, require_pass=True, require_graded=None
             require_pass=require_pass,
             require_graded=require_graded,
             pass_threshold=pass_threshold,
+            explicit_task_col=explicit_task_col,
         )
     with path.open("rb") as stream:
         raw = stream.read(1_000_001)
@@ -528,6 +591,7 @@ def check_receipt(ref, task_id, roots, *, require_pass=True, require_graded=None
                 require_graded=require_graded,
                 pass_threshold=pass_threshold,
                 allow_id_key=False,
+                explicit_task_col=explicit_task_col,
             )
     elif suffix == ".txt":
         num = parse_finite_float(raw.decode("utf-8-sig", errors="replace").strip())
