@@ -23,6 +23,7 @@ from collections.abc import Sequence
 from validation import (
     NESTED_RECEIPT_SECTIONS,
     PASS_FLAG_KEYS,
+    execution_failure_status,
     explicit_pass_flag,
     extract_explicit_key_from_dict,
     extract_task_id,
@@ -150,6 +151,10 @@ def _dossier(tid, model, receipt, reward, flag, threshold, data):
     if "beats_reference" in data:
         row["beats_reference"] = _to_bool(data["beats_reference"])
     notes = [str(data.get(k) or "") for k in ("reason", "error", "failure_code", "failure_note")]
+    if reward is None and flag is None:
+        status = execution_failure_status(data, ungraded_only=True)
+        if status:
+            notes.insert(0, f"{status[0]}={status[1]}")
     excluded = []
     for key in ("assertion_results", "criteria_results"):
         items = data.get(key)
@@ -497,6 +502,9 @@ def scan_harbor_tree(
                     tests = items
                     # Test status alone cannot establish a final grading decision.
                     continue
+                if execution_failure_status(data, ungraded_only=True):
+                    unscored_data = data
+                    continue
                 if score is None and flag is None:
                     if data.get("error") or data.get("reason") or not unscored_data:
                         unscored_data = data
@@ -743,6 +751,9 @@ def scan_jsonl(
                 (str(row[k]).strip() for k in MODEL_COL_ALIASES if row.get(k) not in (None, "")),
                 "unknown",
             )
+            if execution_failure_status(row, ungraded_only=True):
+                dossier.append(_dossier(task_id, model, f"{path.name}:{lineno}", None, None, threshold, row))
+                continue
             reward_val = next((_to_float(row[k]) for k in REWARD_COL_ALIASES if k in row and row[k] not in (None, "")), None)
             if reward_val is None:
                 reward_val = _score(row)
@@ -759,7 +770,7 @@ def scan_jsonl(
                 parse_errors.append(f"{path.name}:{lineno}: missing reward/passed/success field")
 
     warnings: list[str] = []
-    if non_empty_lines > 0 and not any(t["trials"] for t in tasks.values()):
+    if non_empty_lines > 0 and not dossier:
         expected_task_desc = f"task key `{explicit_task_col}`" if explicit_task_col else f"task key in {TASK_COL_ALIASES}"
         warnings.append(
             f"Parsed {non_empty_lines} JSONL lines in {path.name} but matched 0 trials. "
@@ -856,6 +867,10 @@ def scan_csv(
             continue
         if is_long_form:
             model = str(row.get(model_col, "unknown")).strip() if model_col else "unknown"
+            normalized = {k.lower().strip(): v for k, v in row.items() if k is not None}
+            if execution_failure_status(normalized, ungraded_only=True):
+                dossier.append(_dossier(task_id, model, f"{path.name}:{idx}", None, None, threshold, normalized))
+                continue
             r_val = _to_float(row.get(reward_col)) if reward_col else None
             p_val = _to_bool(row.get(pass_col)) if pass_col else None
             ok = _record_trial(tasks[task_id], model, r_val, p_val, threshold, conflicts, f"{path.name}:{idx} ({task_id})", full_score)

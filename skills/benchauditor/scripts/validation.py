@@ -19,10 +19,12 @@ EXPLICIT_TASK_SECTIONS = ("meta", "metadata", "config", *NESTED_RECEIPT_SECTIONS
 STATUS_KEYS = ("outcome", "status", "state", "result_status")
 _FAIL_STRINGS = frozenset(("false", "0", "fail", "failed", "no"))
 _PASS_STRINGS = frozenset(("true", "1", "pass", "passed", "yes"))
-_FAIL_STATUS_TOKENS = frozenset((
-    "FAILED", "FAIL", "ERROR", "ERRORED", "HARNESS_FAILURE", "INFRA_FAILURE",
+# A graded answer can legitimately fail or time out. Only explicit non-grading
+# statuses override a recorded score or pass flag.
+_UNGRADED_STATUS_TOKENS = frozenset(("HARNESS_FAILURE", "INFRA_FAILURE", "UNGRADED", "SKIPPED"))
+_FAIL_STATUS_TOKENS = _UNGRADED_STATUS_TOKENS | frozenset((
+    "FAILED", "FAIL", "ERROR", "ERRORED",
     "TIMEOUT", "TIMED_OUT", "CRASHED", "ABORTED", "CANCELLED", "CANCELED",
-    "UNGRADED", "SKIPPED",
 ))
 _PASS_STATUS_TOKENS = frozenset(("SUCCEEDED", "PASSED", "PASS", "SUCCESS"))
 _GRADED_OUTCOME_TOKENS = frozenset(("SUCCEEDED", "PASSED", "PASS", "SUCCESS", "FAILED", "FAIL"))
@@ -266,23 +268,26 @@ def explicit_pass_flag(obj: dict[str, Any]) -> tuple[str, bool] | None:
     return first_pass
 
 
-def execution_failure_status(obj: dict[str, Any]) -> tuple[str, str] | None:
-    """Return an explicit execution/harness failure status (not a grading score) when present."""
+def execution_failure_status(obj: dict[str, Any], *, ungraded_only: bool = False) -> tuple[str, str] | None:
+    """Find a failure status, optionally restricting the search to ungraded attempts."""
+    tokens = _UNGRADED_STATUS_TOKENS if ungraded_only else _FAIL_STATUS_TOKENS
     for src in _receipt_sources(obj):
-        if "errored" in src and parse_pass_bool(src.get("errored")) is True:
+        if not ungraded_only and "errored" in src and parse_pass_bool(src.get("errored")) is True:
             return ("errored", "true")
         for skey in STATUS_KEYS:
             raw_status = src.get(skey)
             if not isinstance(raw_status, str):
                 continue
             tok = raw_status.strip().upper()
-            if tok in _FAIL_STATUS_TOKENS:
+            if tok in tokens:
                 return (skey, raw_status.strip())
     return None
 
 
 def has_grading_signal(obj: dict[str, Any]) -> bool:
-    """Return True only when a receipt records a finite numeric score or explicit grading pass/fail flag."""
+    """Exclude placeholder grades from attempts that did not reach grading."""
+    if execution_failure_status(obj, ungraded_only=True):
+        return False
     return extract_score(obj) is not None or explicit_pass_flag(obj) is not None
 
 
@@ -306,7 +311,7 @@ def _check_dict_receipt(
     if require_graded and not has_grading_signal(obj):
         if fail_status is not None:
             raise ValueError(f"Receipt is ungraded ({fail_status[0]}={fail_status[1]})")
-        raise ValueError("Receipt contains no grading score or pass flag")
+        raise ValueError("Receipt has no graded attempt with a score or pass flag")
     if not require_pass:
         return
     if flag_info is not None and flag_info[1] is False:
@@ -386,7 +391,7 @@ def _check_jsonl_receipt(
         raise ValueError("Receipt task_id differs from the ledger")
     graded_rows = [r for r in matching if has_grading_signal(r)]
     if require_graded and not graded_rows:
-        raise ValueError("Receipt contains no grading score or pass flag")
+        raise ValueError("Receipt has no graded attempt with a score or pass flag")
     if require_pass and matching:
         eval_rows = graded_rows or matching
         fail_reasons: list[str] = []
@@ -452,6 +457,9 @@ def _check_csv_receipt(
                 if k in row and row[k]:
                     rtid = row[k]
                     break
+        ungraded = execution_failure_status(row, ungraded_only=True)
+        if ungraded:
+            return rtid, (ungraded[0], False), None, False
         flag_info = None
         graded = False
         for k in PASS_FLAG_KEYS:
@@ -497,7 +505,7 @@ def _check_csv_receipt(
             if rtid is not None and rtid != task_id:
                 raise ValueError("Receipt task_id differs from the ledger")
             if require_graded and not graded:
-                raise ValueError("Receipt contains no grading score or pass flag")
+                raise ValueError("Receipt has no graded attempt with a score or pass flag")
             if require_pass:
                 if flag_info is not None and flag_info[1] is False:
                     raise ValueError(f"Receipt records {flag_info[0]}=false")
@@ -517,7 +525,7 @@ def _check_csv_receipt(
         raise ValueError("Receipt task_id differs from the ledger")
     graded_rows = [m for m in matched_rows if m[2]]
     if require_graded and not graded_rows:
-        raise ValueError("Receipt contains no grading score or pass flag")
+        raise ValueError("Receipt has no graded attempt with a score or pass flag")
     if require_pass and matched_rows:
         eval_rows = graded_rows or matched_rows
         fail_reasons: list[str] = []

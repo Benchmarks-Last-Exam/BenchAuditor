@@ -1437,6 +1437,19 @@ class TestEvidenceBasis(unittest.TestCase):
             rc_ok = render_report.main([str(ap), "--out", str(root / "r2.md"), "--evidence-root", str(root)])
             self.assertEqual(rc_ok, 0)
 
+    def test_placeholder_zero_cannot_verify_grader_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ap = self._make_base(root, basis="fail-only-verified", add_run_facts=True,
+                                 receipt_obj={"task_id": "t1", "status": "harness_failure",
+                                              "score": 0, "passed": False})
+            audit = json.loads(ap.read_text(encoding="utf-8"))
+            args = [str(ap), "--out", str(root / "report.md"), "--evidence-root", str(root)]
+            for basis in ("fail-only-verified", "continuous-scored"):
+                audit["tasks"][0]["evidence_basis"] = basis
+                ap.write_text(json.dumps(audit), encoding="utf-8")
+                self.assertEqual(render_report.main(args), 1, basis)
+
     def test_source_only_still_blocks_all_evidence_bases(self):
         for basis in lint_report.VALID_EVIDENCE_BASES:
             with tempfile.TemporaryDirectory() as tmp:
@@ -1721,6 +1734,57 @@ class TestReleaseIntegrityFixes(unittest.TestCase):
                     }), encoding="utf-8")
                     rc = render_report.main([str(ap), "--out", str(root / "out.md"), "--evidence-root", str(root)])
                     self.assertEqual(rc, 1, (basis, ref))
+
+    def test_ungraded_status_overrides_placeholders_but_preserves_graded_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            roots = lint_report.trusted_dirs((root,))
+            bad = {"task_id": "t1", "status": "harness_failure", "score": 0, "passed": False}
+            good = dict(bad, status="completed", outcome="FAILED")
+            tree = root / "tree"
+            for i, row in enumerate((bad, good)):
+                attempt = tree / str(i)
+                attempt.mkdir(parents=True)
+                (attempt / "grade.json").write_text(json.dumps(row), encoding="utf-8")
+            jp, cp = root / "runs.jsonl", root / "runs.csv"
+            cp.write_text("task_id,Status,score,passed\nt1,INFRA_FAILURE,0,false\n", encoding="utf-8")
+            # A failed outcome must not hide a more specific nested execution status.
+            jp.write_text(json.dumps(dict(good, verifier={"status": "harness_failure"})) + "\n",
+                          encoding="utf-8")
+
+            def check(ref, valid):
+                with self.subTest(ref=ref, valid=valid):
+                    # Even ungraded records remain citable when documenting a defect.
+                    self.assertEqual(lint_report.check_receipt(ref, "t1", roots, require_pass=False), "local")
+                    if valid:
+                        lint_report.check_receipt(ref, "t1", roots, require_pass=False, require_graded=True)
+                    else:
+                        with self.assertRaises(ValueError):
+                            lint_report.check_receipt(ref, "t1", roots, require_pass=False, require_graded=True)
+
+            for ref in ("tree/0/grade.json", "runs.jsonl", "runs.jsonl:1", "runs.csv", "runs.csv:2"):
+                check(ref, False)
+            with jp.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(good) + "\n")
+            with cp.open("a", encoding="utf-8") as f:
+                f.write("t1,FAILED,0,false\n")
+            for ref in ("tree/1/grade.json", "runs.jsonl", "runs.jsonl:2", "runs.csv", "runs.csv:3"):
+                check(ref, True)
+            for ref in ("runs.jsonl:1", "runs.csv:2"):
+                check(ref, False)
+            for status, valid in (("ungRADED", False), ("skipped", False), ("timeout", True)):
+                (root / "other.json").write_text(json.dumps(dict(bad, status=status)), encoding="utf-8")
+                check("other.json", valid)
+            for summary in (scan_traces.scan_harbor_tree(tree), scan_traces.scan_jsonl(jp),
+                            scan_traces.scan_csv(cp)):
+                with self.subTest(fmt=summary["format"]):
+                    self.assertEqual(summary["total_trials"], 1)
+                    self.assertEqual(summary["tasks"][0]["rewards_sample"], [0])
+                    self.assertEqual(summary["parse_error_count"], 0)
+                    self.assertEqual(len(summary["artifact_dossier"]), 2)
+                    skipped = next(r for r in summary["artifact_dossier"] if r["reward"] is None)
+                    self.assertIsNone(skipped["passed"])
+                    self.assertIn("failure", skipped["failure_note"].lower())
 
     def test_retry_zero_score_blocked_by_trace_summary_and_threshold(self):
         with tempfile.TemporaryDirectory() as tmp:
