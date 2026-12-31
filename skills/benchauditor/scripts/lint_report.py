@@ -1015,7 +1015,6 @@ def _load_trace_summary_index(
     summary_paths, _ = _discover_trace_summaries(audit_path, trace_summaries)
     by_task: dict[str, list[dict[str, Any]]] = {}
     task_thresholds: dict[str, set[float]] = {}
-    global_thresholds: set[float] = set()
     task_cols: dict[str, set[str | None]] = {}
     global_task_cols: set[str | None] = set()
     for sp in summary_paths:
@@ -1027,8 +1026,6 @@ def _load_trace_summary_index(
             continue
         raw_th = summary.get("pass_threshold")
         th = float(raw_th) if isinstance(raw_th, (int, float)) and not isinstance(raw_th, bool) else None
-        if th is not None:
-            global_thresholds.add(th)
         raw_tc = summary.get("task_col")
         tc = raw_tc if isinstance(raw_tc, str) and raw_tc.strip() else None
         global_task_cols.add(tc)
@@ -1066,7 +1063,6 @@ def _load_trace_summary_index(
     return {
         "by_task": by_task,
         "task_thresholds": task_thresholds,
-        "global_thresholds": global_thresholds,
         "task_cols": task_cols,
         "global_task_cols": global_task_cols,
     }
@@ -1154,7 +1150,7 @@ def load_checked(args):
         # Support multiple evidence references joined by " and ".
         ref = task["execution_receipt"].strip()
         refs = re.split(r"(?<=\d) and (?=\S+/)", ref)
-        task_ths = summary_index["task_thresholds"].get(tid) or summary_index["global_thresholds"]
+        task_ths = summary_index["task_thresholds"].get(tid, set())
         default_th = next(iter(task_ths)) if len(task_ths) == 1 else None
         graded_count = 0
         for item in refs:
