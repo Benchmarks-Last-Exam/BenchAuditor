@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import math
+import os
 import pathlib
 import re
 import sys
@@ -16,13 +18,29 @@ SCORE_KEYS = ("reward", "score", "final_score", "metric", "final_reward")
 TASK_ID_KEYS = ("task_id", "task_name", "taskid", "task", "instance_id", "problem_id", "question_id")
 NESTED_RECEIPT_SECTIONS = ("verifier", "summary", "result", "task", "evaluation", "value", "verifier_result")
 EXPLICIT_TASK_SECTIONS = ("meta", "metadata", "config", *NESTED_RECEIPT_SECTIONS)
+TRIAL_RECEIPT_NAMES = (
+    "reward.json", "grade.json", "reward.txt", "result.txt",
+    "run_meta.json",
+    "provenance.json",
+    "verifier-result.json",
+    "harbor-trial-result.json",
+    "native-results.json",
+    "verifier.json",
+    "eval_result.json",
+    "scores.json",
+    "results.json",
+    "result.json",
+    "summary.json",
+)
 STATUS_KEYS = ("outcome", "status", "state", "result_status")
 _FAIL_STRINGS = frozenset(("false", "0", "fail", "failed", "no"))
 _PASS_STRINGS = frozenset(("true", "1", "pass", "passed", "yes"))
-_FAIL_STATUS_TOKENS = frozenset((
-    "FAILED", "FAIL", "ERROR", "ERRORED", "HARNESS_FAILURE", "INFRA_FAILURE",
+# A graded answer can legitimately fail or time out. Only explicit non-grading
+# statuses override a recorded score or pass flag.
+_UNGRADED_STATUS_TOKENS = frozenset(("HARNESS_FAILURE", "INFRA_FAILURE", "UNGRADED", "SKIPPED"))
+_FAIL_STATUS_TOKENS = _UNGRADED_STATUS_TOKENS | frozenset((
+    "FAILED", "FAIL", "ERROR", "ERRORED",
     "TIMEOUT", "TIMED_OUT", "CRASHED", "ABORTED", "CANCELLED", "CANCELED",
-    "UNGRADED", "SKIPPED",
 ))
 _PASS_STATUS_TOKENS = frozenset(("SUCCEEDED", "PASSED", "PASS", "SUCCESS"))
 _GRADED_OUTCOME_TOKENS = frozenset(("SUCCEEDED", "PASSED", "PASS", "SUCCESS", "FAILED", "FAIL"))
@@ -70,6 +88,11 @@ def parse_stage_json(text: str, *, finish_reason: str | None = None) -> dict:
     if not isinstance(obj, dict) or not obj:
         raise ValueError("Expected a nonempty stage object")
     return obj
+
+
+def scan_root_id(path: pathlib.Path) -> str:
+    """Distinguish scan directories without writing local absolute paths to summaries."""
+    return hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
 
 
 def trusted_dirs(paths):
@@ -266,23 +289,26 @@ def explicit_pass_flag(obj: dict[str, Any]) -> tuple[str, bool] | None:
     return first_pass
 
 
-def execution_failure_status(obj: dict[str, Any]) -> tuple[str, str] | None:
-    """Return an explicit execution/harness failure status (not a grading score) when present."""
+def execution_failure_status(obj: dict[str, Any], *, ungraded_only: bool = False) -> tuple[str, str] | None:
+    """Find a failure status, optionally restricting the search to ungraded attempts."""
+    tokens = _UNGRADED_STATUS_TOKENS if ungraded_only else _FAIL_STATUS_TOKENS
     for src in _receipt_sources(obj):
-        if "errored" in src and parse_pass_bool(src.get("errored")) is True:
+        if not ungraded_only and "errored" in src and parse_pass_bool(src.get("errored")) is True:
             return ("errored", "true")
         for skey in STATUS_KEYS:
             raw_status = src.get(skey)
             if not isinstance(raw_status, str):
                 continue
             tok = raw_status.strip().upper()
-            if tok in _FAIL_STATUS_TOKENS:
+            if tok in tokens:
                 return (skey, raw_status.strip())
     return None
 
 
 def has_grading_signal(obj: dict[str, Any]) -> bool:
-    """Return True only when a receipt records a finite numeric score or explicit grading pass/fail flag."""
+    """Exclude placeholder grades from attempts that did not reach grading."""
+    if execution_failure_status(obj, ungraded_only=True):
+        return False
     return extract_score(obj) is not None or explicit_pass_flag(obj) is not None
 
 
@@ -306,7 +332,7 @@ def _check_dict_receipt(
     if require_graded and not has_grading_signal(obj):
         if fail_status is not None:
             raise ValueError(f"Receipt is ungraded ({fail_status[0]}={fail_status[1]})")
-        raise ValueError("Receipt contains no grading score or pass flag")
+        raise ValueError("Receipt has no graded attempt with a score or pass flag")
     if not require_pass:
         return
     if flag_info is not None and flag_info[1] is False:
@@ -386,7 +412,7 @@ def _check_jsonl_receipt(
         raise ValueError("Receipt task_id differs from the ledger")
     graded_rows = [r for r in matching if has_grading_signal(r)]
     if require_graded and not graded_rows:
-        raise ValueError("Receipt contains no grading score or pass flag")
+        raise ValueError("Receipt has no graded attempt with a score or pass flag")
     if require_pass and matching:
         eval_rows = graded_rows or matching
         fail_reasons: list[str] = []
@@ -452,6 +478,9 @@ def _check_csv_receipt(
                 if k in row and row[k]:
                     rtid = row[k]
                     break
+        ungraded = execution_failure_status(row, ungraded_only=True)
+        if ungraded:
+            return rtid, (ungraded[0], False), None, False
         flag_info = None
         graded = False
         for k in PASS_FLAG_KEYS:
@@ -497,7 +526,7 @@ def _check_csv_receipt(
             if rtid is not None and rtid != task_id:
                 raise ValueError("Receipt task_id differs from the ledger")
             if require_graded and not graded:
-                raise ValueError("Receipt contains no grading score or pass flag")
+                raise ValueError("Receipt has no graded attempt with a score or pass flag")
             if require_pass:
                 if flag_info is not None and flag_info[1] is False:
                     raise ValueError(f"Receipt records {flag_info[0]}=false")
@@ -517,7 +546,7 @@ def _check_csv_receipt(
         raise ValueError("Receipt task_id differs from the ledger")
     graded_rows = [m for m in matched_rows if m[2]]
     if require_graded and not graded_rows:
-        raise ValueError("Receipt contains no grading score or pass flag")
+        raise ValueError("Receipt has no graded attempt with a score or pass flag")
     if require_pass and matched_rows:
         eval_rows = graded_rows or matched_rows
         fail_reasons: list[str] = []
@@ -531,6 +560,38 @@ def _check_csv_receipt(
         if fail_reasons and all(fail_reasons):
             raise ValueError(fail_reasons[0])
     return "local"
+
+
+def _check_trial_siblings(path, task_id, roots, explicit_task_col):
+    """A standalone citation may lack a scan summary. Check only trusted trial receipts."""
+    if path.name not in TRIAL_RECEIPT_NAMES:
+        return
+    trial = path.parent
+    if trial.name == "verifier" and trial not in roots:
+        trial = trial.parent
+    for folder in (trial, trial / "verifier"):
+        for name in TRIAL_RECEIPT_NAMES:
+            candidate = folder / name
+            if candidate == path or candidate.suffix != ".json":
+                continue
+            try:
+                other = candidate.resolve(strict=True)
+                if not any(other.is_relative_to(root) for root in roots) or not other.is_file():
+                    continue
+                with other.open("rb") as stream:
+                    raw = stream.read(1_000_001)
+                if len(raw) > 1_000_000:
+                    continue
+                data = strict_json(raw)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            status = execution_failure_status(data, ungraded_only=True)
+            if status:
+                _, tid = _dict_row_task_id(data, explicit_task_col)
+                if tid is None or tid == task_id:
+                    raise ValueError(f"Trial is ungraded ({name} records {status[0]}={status[1]})")
 
 
 def check_receipt(
@@ -549,7 +610,7 @@ def check_receipt(
     path = reference_file(ref, roots, require_lines=False)
     if path is None:
         return "remote"
-    _, start, end = parse_ref_lines(ref)
+    ref_name, start, end = parse_ref_lines(ref)
     suffix = path.suffix.lower()
     if suffix == ".jsonl":
         return _check_jsonl_receipt(
@@ -573,6 +634,12 @@ def check_receipt(
             pass_threshold=pass_threshold,
             explicit_task_col=explicit_task_col,
         )
+    if require_graded or require_pass:
+        # A linked receipt can have a different name or trial directory at its target.
+        cited = roots[0] / ref_name.replace("\\", "/")
+        if cited != path:
+            _check_trial_siblings(cited, task_id, roots, explicit_task_col)
+        _check_trial_siblings(path, task_id, roots, explicit_task_col)
     with path.open("rb") as stream:
         raw = stream.read(1_000_001)
     if len(raw) > 1_000_000:

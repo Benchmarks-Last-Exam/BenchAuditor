@@ -28,6 +28,7 @@ from validation import (
     parse_ref_lines,
     parse_stage_json,
     reference_file,
+    scan_root_id,
     strict_json,
     trusted_dirs,
 )
@@ -989,7 +990,26 @@ def _norm_rel_path(val: str) -> str:
     return val.strip().replace("\\", "/").lstrip("./")
 
 
-def _paths_match(cited_file: str, dossier_file: str, roots=None) -> bool:
+def _paths_match(cited_file: str, dossier_file: str, roots=None, root_id=None) -> bool:
+    if root_id and roots:
+        # The dossier path is relative to the scan directory, which may be
+        # nested inside the evidence root. A suffix alone is ambiguous.
+        try:
+            resolved = reference_file(cited_file, roots, require_lines=False)
+            if resolved is None:
+                return False
+            rel = pathlib.Path(dossier_file.replace("\\", "/"))
+            cited = roots[0] / cited_file.replace("\\", "/")
+            depth = len(rel.parts)
+            for path in (cited, resolved):
+                if depth and depth < len(path.parts) and pathlib.Path(*path.parts[-depth:]) == rel:
+                    if scan_root_id(path.parents[depth - 1]) == root_id:
+                        return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return False
+
+    # Older summaries lack a scan directory identifier.
     c_norm = _norm_rel_path(cited_file)
     d_norm = _norm_rel_path(dossier_file)
     if not c_norm or not d_norm:
@@ -1052,6 +1072,7 @@ def _load_trace_summary_index(
             rec_file, rec_start, rec_end = (parse_ref_lines(raw_rec) if isinstance(raw_rec, str) and raw_rec.strip() else (None, None, None))
             artifacts = [a for a in (drow.get("artifacts") or []) if isinstance(a, str) and a.strip()]
             entry = {
+                "scan_root_id": summary.get("scan_root_id"),
                 "receipt_file": rec_file,
                 "receipt_line": rec_start,
                 "receipt_line_end": rec_end,
@@ -1107,18 +1128,18 @@ def _match_dossier_entries(
     ref_file, ref_start, ref_end = parse_ref_lines(ref)
     matched: list[dict[str, Any]] = []
     for entry in entries:
+        root_id = entry.get("scan_root_id")
         d_file = entry["receipt_file"]
         d_line = entry["receipt_line"]
         if d_file is not None:
-            if not _paths_match(ref_file, d_file, roots=roots):
-                continue
             if d_line is not None and ref_start is not None and ref_end is not None:
                 if not (ref_start <= d_line <= ref_end):
                     continue
-            matched.append(entry)
+            if _paths_match(ref_file, d_file, roots=roots, root_id=root_id):
+                matched.append(entry)
         else:
             # Unscored harbor_tree trials keep candidate receipt paths inside artifacts
-            if any(_paths_match(ref_file, art, roots=roots) for art in entry["artifacts"]):
+            if any(_paths_match(ref_file, art, roots=roots, root_id=root_id) for art in entry["artifacts"]):
                 matched.append(entry)
     return matched
 
