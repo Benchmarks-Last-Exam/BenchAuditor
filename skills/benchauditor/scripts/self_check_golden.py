@@ -1390,6 +1390,36 @@ class TestEvidenceBasis(unittest.TestCase):
         ap.write_text(json.dumps(audit), encoding="utf-8")
         return ap
 
+    def test_pass_threshold_is_scoped_to_the_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ap = self._make_base(root, basis="pass-verified", receipt_obj={
+                "task_id": "t1", "score": 1, "passed": True,
+            })
+            report = root / "report.md"
+            args = [str(ap), "--out", str(report), "--evidence-root", str(root)]
+            # t1 earned full credit. Only t2 uses a five-point scale.
+            own = scan_traces.scan_harbor_tree(root / "runs", full_score=1)
+            other = root / "other.csv"
+            other.write_text("task_id,score\nt2,5\n", encoding="utf-8")
+            second = scan_traces.scan_csv(other, threshold=4, full_score=5)
+            (root / "trace_summary_2.json").write_text(json.dumps(second), encoding="utf-8")
+            # A separate reference replay need not appear in the scanned archives.
+            self.assertEqual(render_report.main(args), 0)
+            (root / "trace_summary_1.json").write_text(json.dumps(own), encoding="utf-8")
+            self.assertEqual(render_report.main(args), 0)
+            self.assertEqual(lint_report.main([
+                str(report), "--audit-json", str(ap), "--evidence-root", str(root),
+            ]), 0)
+
+            # A known threshold for this task still applies to an unindexed retry.
+            (root / "runs/t1/grade.json").write_text('{"task_id":"t1","score":1}', encoding="utf-8")
+            other.write_text("task_id,score\nt1,5\n", encoding="utf-8")
+            same = scan_traces.scan_csv(other, threshold=4, full_score=5)
+            (root / "trace_summary_1.json").unlink()
+            (root / "trace_summary_2.json").write_text(json.dumps(same), encoding="utf-8")
+            self.assertEqual(render_report.main(args), 1)
+
     def test_rejects_invalid_evidence_basis(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
