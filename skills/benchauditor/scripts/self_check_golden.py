@@ -1437,6 +1437,98 @@ class TestEvidenceBasis(unittest.TestCase):
             rc_ok = render_report.main([str(ap), "--out", str(root / "r2.md"), "--evidence-root", str(root)])
             self.assertEqual(rc_ok, 0)
 
+    def test_ungraded_trial_cannot_promote_a_sibling_receipt(self):
+        for name, content, basis in (
+            ("result.json", '{"task_id":"t1","success":true}', "pass-verified"),
+            ("reward.txt", "0", "fail-only-verified"),
+            ("verifier/reward.json", '{"score":1}', "pass-verified"),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                ap = self._make_base(root, basis=basis, add_run_facts=True,
+                                     receipt_obj={"task_id": "t1", "status": "harness_failure", "score": 0})
+                trial = root / "runs/t1"
+                (trial / "grade.json").rename(trial / "reward.json")
+                sibling = trial / name
+                sibling.parent.mkdir(exist_ok=True)
+                sibling.write_text(content, encoding="utf-8")
+                summary = scan_traces.scan_harbor_tree(root / "runs")
+                self.assertEqual(summary["total_trials"], 0)
+                self.assertEqual(summary["unscored_trials_by_task"], {"t1": 1})
+                self.assertEqual(summary["conflict_count"], 1)
+                row, = summary["artifact_dossier"]
+                self.assertIsNone(row["receipt"])
+                self.assertIn("harness_failure", row["failure_note"])
+                self.assertIn(sibling.relative_to(root / "runs").as_posix(),
+                              [pathlib.PurePath(a).as_posix() for a in row["artifacts"]])
+                audit = json.loads(ap.read_text(encoding="utf-8"))
+                audit["tasks"][0]["execution_receipt"] = sibling.relative_to(root).as_posix()
+                ap.write_text(json.dumps(audit), encoding="utf-8")
+                args = [str(ap), "--out", str(root / "r.md"), "--evidence-root", str(root)]
+                self.assertEqual(render_report.main(args), 1)  # Direct citation without a summary.
+                (root / "trace_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+                self.assertEqual(render_report.main(args), 1)
+                # A separate, normally graded retry for this task must still count.
+                retry = root / "runs/t1__retry"
+                retry.mkdir()
+                (retry / "grade.json").write_text('{"task_id":"t1","score":0,"passed":false}', encoding="utf-8")
+                self.assertEqual(scan_traces.scan_harbor_tree(root / "runs")["total_trials"], 1)
+
+    def test_only_matching_ungraded_siblings_block_a_trial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            roots = lint_report.trusted_dirs((root,))
+            (root / "result.json").write_text('{"task_id":"t1","passed":true}', encoding="utf-8")
+            (root / "reward.json").write_text('{"task_id":"other","status":"ungraded"}', encoding="utf-8")
+            self.assertEqual(scan_traces.scan_harbor_tree(root)["total_trials"], 1)
+            self.assertEqual(lint_report.check_receipt("result.json", "t1", roots), "local")
+            (root / "grade.json").write_text('{"task_id":"t1","status":"infra_failure"}', encoding="utf-8")
+            self.assertEqual(scan_traces.scan_harbor_tree(root)["total_trials"], 0)
+            with self.assertRaisesRegex(ValueError, "infra_failure"):
+                lint_report.check_receipt("result.json", "t1", roots)
+            self.assertEqual(lint_report.check_receipt("result.json", "t1", roots, require_pass=False), "local")
+
+    def test_linked_receipt_keeps_trial_context_and_respects_trusted_roots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = pathlib.Path(tmp)
+            trial = archive / "t1"
+            trial.mkdir()
+            (trial / "stored.json").write_text('{"passed":true}', encoding="utf-8")
+            make_test_link(trial / "result.json", trial / "stored.json")
+            (archive / "marker.json").write_text('{"status":"ungraded"}', encoding="utf-8")
+            make_test_link(trial / "grade.json", archive / "marker.json")
+            roots = lint_report.trusted_dirs((trial,))
+            self.assertEqual(lint_report.check_receipt("result.json", "t1", roots), "local")
+            trusted = lint_report.trusted_dirs((trial, archive))
+            with self.assertRaisesRegex(ValueError, "ungraded"):
+                lint_report.check_receipt("result.json", "t1", trusted)
+
+    def test_ungraded_summary_does_not_block_a_same_named_replay(self):
+        for ext in ("jsonl", "csv", "json"):
+            with self.subTest(ext=ext), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                ap = self._make_base(root, basis="fail-only-verified", receipt_obj={}, add_run_facts=True)
+                audit = json.loads(ap.read_text(encoding="utf-8"))
+                args = [str(ap), "--out", str(root / "r.md"), "--evidence-root", str(root)]
+                refs = {}
+                for source, status in (("old", "harness_failure"), ("new", "completed")):
+                    path = root / source / ("grade." + ext)
+                    path.parent.mkdir()
+                    if ext == "csv":
+                        path.write_text(f"task_id,status,score,passed\nt1,{status},0,false\n", encoding="utf-8")
+                    else:
+                        row = {"task_id": "t1", "status": status, "score": 0, "passed": False}
+                        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+                    refs[source] = path.relative_to(root).as_posix() + {"jsonl": ":1", "csv": ":2", "json": ""}[ext]
+                    if source == "old":
+                        target = path.parent if ext == "json" else path
+                        summary = root / "trace_summary.json"
+                        self.assertEqual(scan_traces.main([str(target), "--out", str(summary)]), 0)
+                for source, expected in (("old", 1), ("new", 0)):
+                    audit["tasks"][0]["execution_receipt"] = refs[source]
+                    ap.write_text(json.dumps(audit), encoding="utf-8")
+                    self.assertEqual(render_report.main(args), expected, source)
+
     def test_placeholder_zero_cannot_verify_grader_execution(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

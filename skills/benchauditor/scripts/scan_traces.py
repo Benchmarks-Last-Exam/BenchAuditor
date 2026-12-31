@@ -23,11 +23,13 @@ from collections.abc import Sequence
 from validation import (
     NESTED_RECEIPT_SECTIONS,
     PASS_FLAG_KEYS,
+    TRIAL_RECEIPT_NAMES,
     execution_failure_status,
     explicit_pass_flag,
     extract_explicit_key_from_dict,
     extract_task_id,
     raise_csv_field_limit,
+    scan_root_id,
     trusted_dirs,
 )
 from typing import Any
@@ -178,19 +180,6 @@ def _dossier(tid, model, receipt, reward, flag, threshold, data):
     return row
 
 
-GENERIC_RECEIPT_NAMES = (
-    "run_meta.json",
-    "provenance.json",
-    "verifier-result.json",
-    "harbor-trial-result.json",
-    "native-results.json",
-    "verifier.json",
-    "eval_result.json",
-    "scores.json",
-    "results.json",
-    "result.json",
-    "summary.json",
-)
 TRACE_FILES = (
     "trace.json",
     "trace.jsonl",
@@ -455,7 +444,7 @@ def scan_harbor_tree(
 ) -> dict[str, Any]:
     tasks = defaultdict(_new_entry)
     parse_errors, conflicts, artifact_dossier = [], [], []
-    names = ("reward.json", "grade.json", "reward.txt", "result.txt", "ctrf.json", *GENERIC_RECEIPT_NAMES)
+    names = (*TRIAL_RECEIPT_NAMES, "ctrf.json")
     warnings = []
     allowed = trusted_dirs((root, *link_roots))
     files = _run_files(root, {*names, *ARTIFACT_NAMES, *TRIAL_META_NAMES}, allowed, warnings)
@@ -483,12 +472,13 @@ def scan_harbor_tree(
         observed = []
         unscored_data = {}
         sibling_dicts: list[dict[str, Any]] = []
-        for name in names:
-            path = trial_dir / "verifier" / name
-            if path not in files:
-                path = trial_dir / name
+        ungraded = []
+        # Inspect both locations even when two receipts have the same name.
+        paths = (folder / name for name in names for folder in (trial_dir / "verifier", trial_dir))
+        for path in paths:
             if path not in files:
                 continue
+            name = path.name
             observed.append(str(path.relative_to(root)))
             try:
                 data, score, flag = _read_receipt(path)
@@ -503,7 +493,7 @@ def scan_harbor_tree(
                     # Test status alone cannot establish a final grading decision.
                     continue
                 if execution_failure_status(data, ungraded_only=True):
-                    unscored_data = data
+                    ungraded.append((path, data))
                     continue
                 if score is None and flag is None:
                     if data.get("error") or data.get("reason") or not unscored_data:
@@ -521,6 +511,21 @@ def scan_harbor_tree(
                 if ((score is not None and prev_score is not None and score != prev_score)
                         or (flag is not None and prev_flag is not None and flag != prev_flag)):
                     conflicts.append(f"{prev.relative_to(root)} overrides conflicting {path.relative_to(root)}")
+        # Siblings describe one attempt. A fallback score or runner success
+        # cannot establish that grading ran when another receipt contradicts it.
+        for failed_path, failed_data in ungraded:
+            if chosen is not None:
+                failed_id = _extract_receipt_task_id(failed_data, explicit_task_col)
+                scored_id = _extract_receipt_task_id(chosen[1], explicit_task_col)
+                if failed_id and scored_id and failed_id != scored_id:
+                    continue
+                conflicts.append(
+                    f"{failed_path.relative_to(root)} marks the attempt ungraded but "
+                    f"{chosen[0].relative_to(root)} records a score or pass flag"
+                )
+            chosen = None
+            unscored_data = failed_data
+            break
         rec = {
             "trial_dir": trial_dir,
             "rel": rel,
@@ -703,6 +708,7 @@ def scan_harbor_tree(
     res["unscored_trials_by_task"] = dict(sorted(unscored_trials.items()))
     for row in artifact_dossier:
         row["check_for"] = _check_for(row, root)
+    res["scan_root_id"] = scan_root_id(root)
     res["artifact_dossier"] = artifact_dossier
     return res
 
@@ -788,6 +794,7 @@ def scan_jsonl(
         dropped=dropped,
         explicit_task_col=explicit_task_col,
     )
+    res["scan_root_id"] = scan_root_id(path.parent)
     res["artifact_dossier"] = dossier
     return res
 
@@ -907,6 +914,7 @@ def scan_csv(
         dropped=dropped,
         explicit_task_col=explicit_task_col,
     )
+    res["scan_root_id"] = scan_root_id(path.parent)
     res["artifact_dossier"] = dossier
     if ignored_cols:
         res["ignored_csv_columns"] = ignored_cols

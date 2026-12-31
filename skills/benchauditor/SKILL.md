@@ -75,6 +75,7 @@ python3 "$SKILL/scripts/scan_traces.py" "$TRACES" --task-ids "$OUT/task_ids.json
 
 - Add `--pass-threshold T --full-score M` only when the benchmark defines an official passing threshold `T` and maximum score `M`. Supply either independently. Omit both for unknown or incomparable scales. An explicit flag wins over a threshold. Verify what it means. A successful scoring process, a passing solution, a perfect score and beating a baseline can all differ.
 - Use `--allow-link-root DIR` only for a trusted archive outside the scan root. The scanner visits each resolved directory once. If no IDs match, verify the task source and naming before judging coverage. Use the `artifact_dossier` list in the scanner output to locate original receipts and submissions. Paths are relative to the scan root. JSONL and long CSV entries point to the record's ending line. Wide CSV is summary only. Check conflicts, dropped rows, unscored runs, skipped links and custom formats directly. A missing index entry tells you nothing about whether the task ran.
+- Regenerate older summaries and rescan after moving traces. The scanner uses a directory identifier to distinguish same-named files across runs. If a receipt explicitly marks an attempt as ungraded, inspect the conflict before relying on a score from a sibling file. Keep separate retries distinct.
 
 ### Check evidence during review
 

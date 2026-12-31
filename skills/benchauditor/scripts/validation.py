@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import math
+import os
 import pathlib
 import re
 import sys
@@ -16,6 +18,20 @@ SCORE_KEYS = ("reward", "score", "final_score", "metric", "final_reward")
 TASK_ID_KEYS = ("task_id", "task_name", "taskid", "task", "instance_id", "problem_id", "question_id")
 NESTED_RECEIPT_SECTIONS = ("verifier", "summary", "result", "task", "evaluation", "value", "verifier_result")
 EXPLICIT_TASK_SECTIONS = ("meta", "metadata", "config", *NESTED_RECEIPT_SECTIONS)
+TRIAL_RECEIPT_NAMES = (
+    "reward.json", "grade.json", "reward.txt", "result.txt",
+    "run_meta.json",
+    "provenance.json",
+    "verifier-result.json",
+    "harbor-trial-result.json",
+    "native-results.json",
+    "verifier.json",
+    "eval_result.json",
+    "scores.json",
+    "results.json",
+    "result.json",
+    "summary.json",
+)
 STATUS_KEYS = ("outcome", "status", "state", "result_status")
 _FAIL_STRINGS = frozenset(("false", "0", "fail", "failed", "no"))
 _PASS_STRINGS = frozenset(("true", "1", "pass", "passed", "yes"))
@@ -72,6 +88,11 @@ def parse_stage_json(text: str, *, finish_reason: str | None = None) -> dict:
     if not isinstance(obj, dict) or not obj:
         raise ValueError("Expected a nonempty stage object")
     return obj
+
+
+def scan_root_id(path: pathlib.Path) -> str:
+    """Distinguish scan directories without writing local absolute paths to summaries."""
+    return hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
 
 
 def trusted_dirs(paths):
@@ -541,6 +562,38 @@ def _check_csv_receipt(
     return "local"
 
 
+def _check_trial_siblings(path, task_id, roots, explicit_task_col):
+    """A standalone citation may lack a scan summary. Check only trusted trial receipts."""
+    if path.name not in TRIAL_RECEIPT_NAMES:
+        return
+    trial = path.parent
+    if trial.name == "verifier" and trial not in roots:
+        trial = trial.parent
+    for folder in (trial, trial / "verifier"):
+        for name in TRIAL_RECEIPT_NAMES:
+            candidate = folder / name
+            if candidate == path or candidate.suffix != ".json":
+                continue
+            try:
+                other = candidate.resolve(strict=True)
+                if not any(other.is_relative_to(root) for root in roots) or not other.is_file():
+                    continue
+                with other.open("rb") as stream:
+                    raw = stream.read(1_000_001)
+                if len(raw) > 1_000_000:
+                    continue
+                data = strict_json(raw)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            status = execution_failure_status(data, ungraded_only=True)
+            if status:
+                _, tid = _dict_row_task_id(data, explicit_task_col)
+                if tid is None or tid == task_id:
+                    raise ValueError(f"Trial is ungraded ({name} records {status[0]}={status[1]})")
+
+
 def check_receipt(
     ref,
     task_id,
@@ -557,7 +610,7 @@ def check_receipt(
     path = reference_file(ref, roots, require_lines=False)
     if path is None:
         return "remote"
-    _, start, end = parse_ref_lines(ref)
+    ref_name, start, end = parse_ref_lines(ref)
     suffix = path.suffix.lower()
     if suffix == ".jsonl":
         return _check_jsonl_receipt(
@@ -581,6 +634,12 @@ def check_receipt(
             pass_threshold=pass_threshold,
             explicit_task_col=explicit_task_col,
         )
+    if require_graded or require_pass:
+        # A linked receipt can have a different name or trial directory at its target.
+        cited = roots[0] / ref_name.replace("\\", "/")
+        if cited != path:
+            _check_trial_siblings(cited, task_id, roots, explicit_task_col)
+        _check_trial_siblings(path, task_id, roots, explicit_task_col)
     with path.open("rb") as stream:
         raw = stream.read(1_000_001)
     if len(raw) > 1_000_000:
